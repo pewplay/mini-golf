@@ -1,0 +1,64 @@
+{
+  "$schema": "https://raw.githubusercontent.com/pewplay/pewplay/main/schema/game.schema.json",
+  "title": "Mini Golf",
+  "description": "Putt your way through nine fun holes with sand traps, water, a spinning windmill and bumpers. Free mini golf game to play in your browser.",
+  "about": "Mini Golf brings the fun of a crazy golf course to your screen with nine hand-built holes. Each hole has a par, from simple straight putts to winding routes that need a plan. Pull back like a slingshot, watch the aiming line and release to send the ball rolling, with realistic bounces off the wooden walls.\n\nEvery hole adds a new twist: walls to bank shots off, a sand trap that slows the ball, water hazards that cost a stroke, a spinning windmill to time, a sloped green that bends your putt, pink bumpers that kick the ball away and a final island green reached through a narrow gap. Hit a hole in one, a birdie or an eagle for a special celebration.\n\nYour total for the round is compared with par, and your best round is saved.",
+  "howToPlay": "Press anywhere, drag backwards away from where you want to shoot and release: the longer the drag, the stronger the putt. Get the ball into the hole in as few strokes as possible. Landing in water costs one stroke and puts the ball back where it was. Each hole allows at most eight strokes.",
+  "controls": [
+    {
+      "input": "Drag and release",
+      "action": "Aim and putt (slingshot style)"
+    },
+    {
+      "input": "← → / A D",
+      "action": "Aim with the keyboard"
+    },
+    {
+      "input": "Hold Space",
+      "action": "Charge the putt, release to shoot"
+    },
+    {
+      "input": "Esc / P",
+      "action": "Pause"
+    }
+  ],
+  "tips": [
+    "Use the walls: a bank shot is often shorter than going around.",
+    "A gentle putt near the hole is better than a hard one that rolls past.",
+    "Time the windmill so the ball reaches it just after a blade passes.",
+    "On the slope, aim high and let the hill bring the ball down."
+  ],
+  "faq": [
+    {
+      "question": "Is Mini Golf free to play?",
+      "answer": "Yes. Mini Golf is free and runs in your browser, with no download or sign-up."
+    },
+    {
+      "question": "Can I play Mini Golf on a phone or tablet?",
+      "answer": "Yes. Drag your finger back and release to putt. On a phone held upright the course turns to fill the screen."
+    },
+    {
+      "question": "What is the par for the course?",
+      "answer": "The nine holes have a total par of 25. Try to finish the round at or below par."
+    }
+  ],
+  "category": "Sports",
+  "tags": [
+    "mini golf",
+    "golf",
+    "putting",
+    "sports",
+    "physics"
+  ],
+  "author": "PewPlay",
+  "playMode": "SinglePlayer",
+  "orientation": "any",
+  "cover": "cover.png",
+  "screenshots": [
+    "screenshots/1.png",
+    "screenshots/2.png",
+    "screenshots/3.png"
+  ],
+  "added": "2026-11-26",
+  "draft": false
+}
