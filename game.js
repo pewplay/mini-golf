@@ -1,19 +1,42 @@
-// ================================================================
-//  MINI GOLF — PewPlay
-//  @bg #1f5f3a
-//  @accent #ffd166
-//  9 buche (campo logico 800×500, ruotato in verticale). Tiro a fionda:
-//  trascina all'indietro e rilascia. Sabbia, acqua, mulino, pendenza,
-//  respingenti. Massimo 8 colpi per buca.
-// ================================================================
+/* ================================================================
+   MINI GOLF — PewPlay original
+   Nine hand-built holes (par 25) with sand, water, a spinning
+   windmill, a slope and bumpers. Drag back and release to putt,
+   slingshot style; at most eight strokes per hole.
+
+   Modes: Solo round against par (best round saved, as in the
+   original), vs Computer (Casual / Club / Pro), 2 players on one
+   device and Online. In a duel the two balls share the hole and
+   the players alternate putts, the first to play swapping every
+   hole; lowest total over nine holes wins.
+
+   Turn-based multiplayer: no pewplay-net.js / latency rule 4a and
+   no lag-test, because nothing is shared in real time. A putt is
+   an intent { a, p, m } (angle, power, windmill phase at the
+   moment of the putt) and the physics runs on a fixed step
+   (120/s), so the host re-simulates the guest's putt exactly and
+   broadcasts the authoritative state; the rival watches a replay
+   of the same putt. Every relay payload carries k: tipo.
+   Graphics and sounds are all drawn/synthesised in code.
+   ================================================================ */
 (function () {
   'use strict';
-  const { clamp, sfx, store } = PP;
+  var GAME_ID = 'mini-golf';
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+  var startEl = document.getElementById('start');
+  var overlayEl = document.getElementById('overlay');
+  var cornerEl = document.getElementById('corner');
+  var recordEl = document.getElementById('record');
+  var srEl = document.getElementById('sr-status');
+  var continueBtn = document.getElementById('btn-continue');
+  var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  const GAME_ID = 'mini-golf';
-  const FW = 800, FH = 500, BR = 9, HR = 14, MAXS = 8;
-  const R = (x, y, w, h) => ({ x, y, w, h });
-  const HOLES = [
+  /* course measures and holes exactly as in the original PewPlay game */
+  var FW = 800, FH = 500, BR = 9, HR = 14, MAXS = 8;
+  var STEP = 1 / 120, MAX_STEPS = 120 * 25;
+  function R(x, y, w, h) { return { x: x, y: y, w: w, h: h }; }
+  var HOLES = [
     { par: 2, start: [120, 250], hole: [680, 250], walls: [R(380, 160, 40, 180)] },
     { par: 3, start: [680, 420], hole: [140, 100], walls: [R(280, 0, 520, 330)] },
     { par: 3, start: [100, 410], hole: [700, 100], walls: [R(240, 0, 30, 140), R(530, 360, 30, 140)], sand: [R(300, 160, 220, 190)] },
@@ -22,263 +45,1201 @@
     { par: 4, start: [80, 430], hole: [720, 430], walls: [R(200, 0, 36, 360), R(400, 140, 36, 360), R(600, 0, 36, 360)] },
     { par: 3, start: [100, 90], hole: [700, 90], slope: { r: R(250, 0, 300, 500), ax: 0, ay: 260 }, walls: [R(250, 470, 300, 30)] },
     { par: 2, start: [100, 250], hole: [700, 250], bumpers: [[300, 170, 28], [300, 330, 28], [420, 250, 32], [540, 150, 26], [540, 350, 26], [620, 250, 20]] },
-    { par: 3, start: [100, 400], hole: [655, 250], water: [R(550, 90, 210, 35), R(550, 375, 210, 35), R(725, 90, 35, 320), R(550, 90, 35, 125), R(550, 285, 35, 125)], walls: [R(300, 0, 30, 300)] },
+    { par: 3, start: [100, 400], hole: [655, 250], water: [R(550, 90, 210, 35), R(550, 375, 210, 35), R(725, 90, 35, 320), R(550, 90, 35, 125), R(550, 285, 35, 125)], walls: [R(300, 0, 30, 300)] }
+  ];
+  var PAR = HOLES.reduce(function (a, h) { return a + h.par; }, 0);
+  /* CPU route waypoints per hole (last point is the hole) */
+  var ROUTES = [
+    [[400, 85], [680, 250]],
+    [[200, 430], [140, 100]],
+    [[400, 110], [700, 100]],
+    [[700, 250]],
+    [[700, 250]],
+    [[318, 430], [318, 80], [518, 80], [518, 430], [720, 430]],
+    [[700, 90]],
+    [[700, 250]],
+    [[315, 400], [465, 250], [655, 250]]
+  ];
+  var LEVELS = [
+    { label: 'Casual', aSig: 0.20, pSig: 0.26 },
+    { label: 'Club', aSig: 0.11, pSig: 0.15 },
+    { label: 'Pro', aSig: 0.055, pSig: 0.08 }
+  ];
+  var BALLCOL = [
+    { col: '#ff6b5d', mark: '●', name: 'Coral' },
+    { col: '#19b3a6', mark: '■', name: 'Teal' }
   ];
 
-  let holeIdx, strokes, card, ball, last, aiming, sunk, sinkT, banner, bannerT, mill;
-  let view = { s: 1, x: 0, y: 0, rot: false };
-  let kAim = { a: 0, p: 0, charging: false };
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function isDark() { return document.documentElement.getAttribute('data-theme') === 'dark'; }
+  function announce(t) { srEl.textContent = t; }
+  function gauss() { return (Math.random() + Math.random() + Math.random() - 1.5) * 0.8165; }
 
-  const H = () => HOLES[holeIdx];
-
-  function start() { holeIdx = 0; card = []; loadHole(); }
-  function loadHole() {
-    const h = H();
-    ball = { x: h.start[0], y: h.start[1], vx: 0, vy: 0, moving: false };
-    last = { x: ball.x, y: ball.y };
-    strokes = 0; sunk = false; sinkT = 0; aiming = null; mill = 0;
-    banner = `Hole ${holeIdx + 1} · Par ${h.par}`; bannerT = 1.6;
-    kAim = { a: Math.atan2(h.hole[1] - ball.y, h.hole[0] - ball.x), p: 0, charging: false };
+  /* old keys kept: mini-golf:best / muted (added: level, played, wins, save) */
+  function store(k, v) {
+    try {
+      if (v === undefined) {
+        var s = localStorage.getItem(GAME_ID + ':' + k);
+        return s === null ? null : JSON.parse(s);
+      }
+      if (v === null) localStorage.removeItem(GAME_ID + ':' + k);
+      else localStorage.setItem(GAME_ID + ':' + k, JSON.stringify(v));
+    } catch (e) { /* storage full or blocked */ }
+    return null;
   }
 
-  function shoot(dx, dy, power) {
-    if (ball.moving || sunk) return;
-    const sp = 60 + power * 900;
-    const len = Math.hypot(dx, dy) || 1;
-    ball.vx = dx / len * sp; ball.vy = dy / len * sp; ball.moving = true;
-    last = { x: ball.x, y: ball.y };
-    strokes++;
-    sfx.tone(300 + power * 300, 0.07, 'triangle', 0.15); sfx.noise(0.05, 0.15, 2500);
+  /* ---------- sound, synthesised ---------- */
+  var audio = null, muted = store('muted') === true;
+  function ac() {
+    if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === 'suspended') audio.resume();
+    return audio;
   }
+  function beep(freq, dur, type, vol, slideTo, delay) {
+    if (muted) return;
+    try {
+      var a = ac(), o = a.createOscillator(), g = a.createGain(), t = a.currentTime + (delay || 0);
+      o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t);
+      if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+      g.gain.setValueAtTime(vol || 0.08, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(a.destination); o.start(t); o.stop(t + dur + 0.02);
+    } catch (e) { /* no audio */ }
+  }
+  function noiseS(dur, vol, freq) {
+    if (muted) return;
+    try {
+      var a = ac(), n = Math.max(1, (a.sampleRate * dur) | 0);
+      var buf = a.createBuffer(1, n, a.sampleRate), d = buf.getChannelData(0);
+      for (var i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+      var src = a.createBufferSource(); src.buffer = buf;
+      var f = a.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq || 800; f.Q.value = 0.8;
+      var g = a.createGain(); g.gain.value = vol || 0.1;
+      src.connect(f); f.connect(g); g.connect(a.destination); src.start();
+    } catch (e) { /* no audio */ }
+  }
+  var sClick = function () { beep(520, 0.06, 'triangle', 0.06); };
+  var sPutt = function (p) { beep(300 + p * 300, 0.07, 'triangle', 0.14); noiseS(0.05, 0.12, 2500); };
+  var sBounce = function (sp) { if (sp > 40) beep(180 + Math.min(sp, 600) * 0.4, 0.04, 'square', Math.min(0.1, sp / 3200)); };
+  var sBumper = function () { beep(720, 0.09, 'sine', 0.12, 980); };
+  var sSplash = function () { noiseS(0.3, 0.18, 1500); };
+  var sSink = function () { beep(880, 0.08, 'sine', 0.14); beep(660, 0.12, 'sine', 0.11, null, 0.08); };
+  var sWin = function () { [523, 659, 784, 1047].forEach(function (f, i) { beep(f, 0.22, 'triangle', 0.09, null, i * 0.11); }); };
+  var sLose = function () { beep(330, 0.32, 'triangle', 0.09, 196); };
 
-  // ── FISICA ──────────────────────────────────────
+  /* ---------- physics: fixed step, deterministic ---------- */
   function inRect(x, y, r) { return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h; }
-  function collideRect(r) {
-    const cx = clamp(ball.x, r.x, r.x + r.w), cy = clamp(ball.y, r.y, r.y + r.h);
-    const dx = ball.x - cx, dy = ball.y - cy, d = Math.hypot(dx, dy);
-    if (d >= BR || (dx === 0 && dy === 0 && !inRect(ball.x, ball.y, r))) return;
-    let nx, ny;
-    if (d > 0) { nx = dx / d; ny = dy / d; }
-    else { // centro dentro il rettangolo: esci dal lato più vicino
-      const l = ball.x - r.x, rr = r.x + r.w - ball.x, t = ball.y - r.y, b = r.y + r.h - ball.y, m = Math.min(l, rr, t, b);
-      nx = m === l ? -1 : m === rr ? 1 : 0; ny = m === t ? -1 : m === b ? 1 : 0;
-    }
-    bounce(nx, ny, 0.72);
-    ball.x = cx + nx * (BR + 0.5); ball.y = cy + ny * (BR + 0.5);
+  function createSim(holeIdx, sx, sy, intent) {
+    var sp = 60 + clamp(intent.p, 0, 1) * 900;
+    return {
+      holeIdx: holeIdx, x: sx, y: sy, sx: sx, sy: sy,
+      vx: Math.cos(intent.a) * sp, vy: Math.sin(intent.a) * sp,
+      mill: intent.m || 0, steps: 0, done: false, sunk: false, water: false
+    };
   }
-  function bounce(nx, ny, k) {
-    const dot = ball.vx * nx + ball.vy * ny;
+  function bounce(sim, nx, ny, k, fx) {
+    var dot = sim.vx * nx + sim.vy * ny;
     if (dot >= 0) return;
-    ball.vx -= (1 + k) * dot * nx; ball.vy -= (1 + k) * dot * ny;
-    const sp = Math.abs(dot);
-    if (sp > 40) sfx.tone(180 + Math.min(sp, 600) * 0.4, 0.04, 'square', Math.min(0.12, sp / 3000));
+    sim.vx -= (1 + k) * dot * nx; sim.vy -= (1 + k) * dot * ny;
+    if (fx) fx('bounce', Math.abs(dot), sim.x, sim.y);
   }
-  function collideSegment(ax, ay, bx, by, k, vx2 = 0, vy2 = 0) {
-    const abx = bx - ax, aby = by - ay;
-    const t = clamp(((ball.x - ax) * abx + (ball.y - ay) * aby) / (abx * abx + aby * aby), 0, 1);
-    const px = ax + abx * t, py = ay + aby * t;
-    const dx = ball.x - px, dy = ball.y - py, d = Math.hypot(dx, dy);
-    if (d >= BR + 5 || d === 0) return;
-    const nx = dx / d, ny = dy / d;
-    ball.vx -= vx2; ball.vy -= vy2;
-    bounce(nx, ny, k);
-    ball.vx += vx2 * 1.1; ball.vy += vy2 * 1.1;
-    ball.x = px + nx * (BR + 5.5); ball.y = py + ny * (BR + 5.5);
-  }
-
-  function step(dt) {
-    const h = H();
-    mill += dt * (h.mill ? h.mill.w : 0);
-    if (!ball.moving) return;
-    let fr = 0.985;
-    if ((h.sand || []).some(r => inRect(ball.x, ball.y, r))) fr = 0.93;
-    if (h.slope && inRect(ball.x, ball.y, h.slope.r)) { ball.vx += h.slope.ax * dt; ball.vy += h.slope.ay * dt; }
-    const f = Math.pow(fr, dt * 60);
-    ball.vx *= f; ball.vy *= f;
-    ball.x += ball.vx * dt; ball.y += ball.vy * dt;
-    // bordi del campo
-    if (ball.x < BR) { ball.x = BR; bounce(1, 0, 0.72); }
-    if (ball.x > FW - BR) { ball.x = FW - BR; bounce(-1, 0, 0.72); }
-    if (ball.y < BR) { ball.y = BR; bounce(0, 1, 0.72); }
-    if (ball.y > FH - BR) { ball.y = FH - BR; bounce(0, -1, 0.72); }
-    for (const r of h.walls || []) collideRect(r);
-    for (const [bx, by, br] of h.bumpers || []) {
-      const dx = ball.x - bx, dy = ball.y - by, d = Math.hypot(dx, dy);
-      if (d < br + BR && d > 0) { const nx = dx / d, ny = dy / d; bounce(nx, ny, 1.15); ball.x = bx + nx * (br + BR + 0.5); ball.y = by + ny * (br + BR + 0.5); PP.burst(toScreen(bx, by).x, toScreen(bx, by).y, ['#ff5d8f', '#fff'], 6, 120, 2.5, 0.3, 0); }
+  function collideRect(sim, r, fx) {
+    var cx = clamp(sim.x, r.x, r.x + r.w), cy = clamp(sim.y, r.y, r.y + r.h);
+    var dx = sim.x - cx, dy = sim.y - cy, d = Math.hypot(dx, dy);
+    if (d >= BR || (dx === 0 && dy === 0 && !inRect(sim.x, sim.y, r))) return;
+    var nx, ny;
+    if (d > 0) { nx = dx / d; ny = dy / d; }
+    else {
+      var l = sim.x - r.x, rr2 = r.x + r.w - sim.x, t = sim.y - r.y, b = r.y + r.h - sim.y;
+      var m = Math.min(l, rr2, t, b);
+      nx = m === l ? -1 : m === rr2 ? 1 : 0; ny = m === t ? -1 : m === b ? 1 : 0;
     }
+    bounce(sim, nx, ny, 0.72, fx);
+    sim.x = cx + nx * (BR + 0.5); sim.y = cy + ny * (BR + 0.5);
+  }
+  function collideSegment(sim, ax, ay, bx, by, k, vx2, vy2, fx) {
+    var abx = bx - ax, aby = by - ay;
+    var t = clamp(((sim.x - ax) * abx + (sim.y - ay) * aby) / (abx * abx + aby * aby), 0, 1);
+    var px = ax + abx * t, py = ay + aby * t;
+    var dx = sim.x - px, dy = sim.y - py, d = Math.hypot(dx, dy);
+    if (d >= BR + 5 || d === 0) return;
+    var nx = dx / d, ny = dy / d;
+    sim.vx -= vx2; sim.vy -= vy2;
+    bounce(sim, nx, ny, k, fx);
+    sim.vx += vx2 * 1.1; sim.vy += vy2 * 1.1;
+    sim.x = px + nx * (BR + 5.5); sim.y = py + ny * (BR + 5.5);
+  }
+  function stepSim(sim, fx) {
+    if (sim.done) return;
+    var h = HOLES[sim.holeIdx];
+    sim.mill += STEP * (h.mill ? h.mill.w : 0);
+    sim.steps++;
+    var fr = 0.985;
+    if ((h.sand || []).some(function (r) { return inRect(sim.x, sim.y, r); })) fr = 0.93;
+    if (h.slope && inRect(sim.x, sim.y, h.slope.r)) { sim.vx += h.slope.ax * STEP; sim.vy += h.slope.ay * STEP; }
+    var f = Math.pow(fr, STEP * 60);
+    sim.vx *= f; sim.vy *= f;
+    sim.x += sim.vx * STEP; sim.y += sim.vy * STEP;
+    if (sim.x < BR) { sim.x = BR; bounce(sim, 1, 0, 0.72, fx); }
+    if (sim.x > FW - BR) { sim.x = FW - BR; bounce(sim, -1, 0, 0.72, fx); }
+    if (sim.y < BR) { sim.y = BR; bounce(sim, 0, 1, 0.72, fx); }
+    if (sim.y > FH - BR) { sim.y = FH - BR; bounce(sim, 0, -1, 0.72, fx); }
+    (h.walls || []).forEach(function (r) { collideRect(sim, r, fx); });
+    (h.bumpers || []).forEach(function (bp) {
+      var dx = sim.x - bp[0], dy = sim.y - bp[1], d = Math.hypot(dx, dy);
+      if (d < bp[2] + BR && d > 0) {
+        var nx = dx / d, ny = dy / d;
+        bounce(sim, nx, ny, 1.15, null);
+        sim.x = bp[0] + nx * (bp[2] + BR + 0.5); sim.y = bp[1] + ny * (bp[2] + BR + 0.5);
+        if (fx) fx('bumper', 0, bp[0], bp[1]);
+      }
+    });
     if (h.mill) {
-      const { x, y, len } = h.mill;
-      for (let k = 0; k < 2; k++) {
-        const a = mill + k * Math.PI / 2;
-        const ax = x - Math.cos(a) * len, ay = y - Math.sin(a) * len, bx = x + Math.cos(a) * len, by = y + Math.sin(a) * len;
-        // velocità della pala nel punto più vicino (approssimata)
-        const tx = -Math.sin(a) * h.mill.w * 60, ty = Math.cos(a) * h.mill.w * 60;
-        collideSegment(ax, ay, bx, by, 0.6, tx, ty);
+      for (var k = 0; k < 2; k++) {
+        var a = sim.mill + k * Math.PI / 2;
+        var tx = -Math.sin(a) * h.mill.w * 60, ty = Math.cos(a) * h.mill.w * 60;
+        collideSegment(sim,
+          h.mill.x - Math.cos(a) * h.mill.len, h.mill.y - Math.sin(a) * h.mill.len,
+          h.mill.x + Math.cos(a) * h.mill.len, h.mill.y + Math.sin(a) * h.mill.len,
+          0.6, tx, ty, fx);
       }
     }
-    // acqua
-    if ((h.water || []).some(r => inRect(ball.x, ball.y, r))) {
-      const p = toScreen(ball.x, ball.y);
-      PP.burst(p.x, p.y, ['#7fd3ff', '#fff'], 16, 120, 3, 0.6, 200);
-      sfx.noise(0.3, 0.2, 1500);
-      strokes++;
-      banner = 'Water! +1 stroke'; bannerT = 1.2;
-      ball.x = last.x; ball.y = last.y; ball.vx = ball.vy = 0; ball.moving = false;
+    if ((h.water || []).some(function (r) { return inRect(sim.x, sim.y, r); })) {
+      sim.water = true; sim.done = true;
+      if (fx) fx('splash', 0, sim.x, sim.y);
+      sim.x = sim.sx; sim.y = sim.sy; sim.vx = sim.vy = 0;
       return;
     }
-    // buca
-    const dh = Math.hypot(ball.x - h.hole[0], ball.y - h.hole[1]), sp = Math.hypot(ball.vx, ball.vy);
-    if (dh < HR && sp < 520) { sink(); return; }
-    if (dh < HR + 6 && sp >= 520) { ball.vx *= 0.92; ball.vy *= 0.92; }
-    if (sp < 6) { ball.vx = ball.vy = 0; ball.moving = false; if (strokes >= MAXS && !sunk) giveUp(); }
+    var dh = Math.hypot(sim.x - h.hole[0], sim.y - h.hole[1]);
+    var sp = Math.hypot(sim.vx, sim.vy);
+    if (dh < HR && sp < 520) {
+      sim.sunk = true; sim.done = true;
+      sim.x = h.hole[0]; sim.y = h.hole[1]; sim.vx = sim.vy = 0;
+      if (fx) fx('sink', 0, sim.x, sim.y);
+      return;
+    }
+    if (dh < HR + 6 && sp >= 520) { sim.vx *= 0.92; sim.vy *= 0.92; }
+    if (sp < 6 || sim.steps >= MAX_STEPS) { sim.vx = sim.vy = 0; sim.done = true; }
+  }
+  function simulate(holeIdx, sx, sy, intent) {
+    var sim = createSim(holeIdx, sx, sy, intent);
+    while (!sim.done) stepSim(sim, null);
+    return sim;
   }
 
-  function sink() {
-    const h = H();
-    sunk = true; ball.moving = false; ball.vx = ball.vy = 0; sinkT = 0;
-    ball.x = h.hole[0]; ball.y = h.hole[1];
-    const diff = strokes - h.par;
-    const name = strokes === 1 ? 'Hole in one!' : diff <= -2 ? 'Eagle!' : diff === -1 ? 'Birdie!' : diff === 0 ? 'Par' : diff === 1 ? 'Bogey' : diff === 2 ? 'Double bogey' : `+${diff}`;
-    banner = name; bannerT = 1.8;
-    card.push(strokes);
-    const p = toScreen(h.hole[0], h.hole[1]);
-    sfx.tone(880, 0.08, 'sine', 0.15); sfx.tone(660, 0.12, 'sine', 0.12, null, 0.08);
-    if (diff <= 0) { sfx.win(); PP.burst(p.x, p.y, ['#ffd166', '#fff', '#06d6a0', '#ff5d8f'], 40, 300, 4, 1, 200); }
+  /* ---------- CPU: search the putt in simulation, then add error ---------- */
+  function segClear(x1, y1, x2, y2, walls) {
+    var n = Math.max(2, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 10));
+    for (var i = 1; i < n; i++) {
+      var x = x1 + (x2 - x1) * i / n, y = y1 + (y2 - y1) * i / n;
+      for (var j = 0; j < walls.length; j++) {
+        var r = walls[j];
+        if (x > r.x - BR && x < r.x + r.w + BR && y > r.y - BR && y < r.y + r.h + BR) return false;
+      }
+    }
+    return true;
   }
-  function giveUp() { strokes = MAXS; sunk = true; card.push(MAXS); banner = `Max ${MAXS} strokes`; bannerT = 1.6; sinkT = 0; }
-
-  function finishRound() {
-    const total = card.reduce((a, b) => a + b, 0), par = HOLES.reduce((a, h) => a + h.par, 0);
-    const best = store.get('best', 0), rec = !best || total < best;
-    if (rec) store.set('best', total);
-    const diff = total - par;
-    PP.game.overDelay = 300;
-    PP.over(rec ? 'New best round!' : 'Round complete', `${total} strokes (${diff === 0 ? 'even par' : diff > 0 ? `+${diff}` : diff} )\n${card.map((s, i) => `${i + 1}:${s}`).join('  ')}\nBest: ${rec ? total : best}`);
+  function cpuTarget(holeIdx, x, y) {
+    var h = HOLES[holeIdx];
+    var dh = Math.hypot(x - h.hole[0], y - h.hole[1]);
+    if (dh < 180 || segClear(x, y, h.hole[0], h.hole[1], h.walls || [])) return { x: h.hole[0], y: h.hole[1], rest: 0 };
+    var route = ROUTES[holeIdx], best = null, bestScore = 1e9;
+    for (var i = 0; i < route.length; i++) {
+      var rest = 0;
+      for (var j = i; j < route.length - 1; j++) rest += Math.hypot(route[j + 1][0] - route[j][0], route[j + 1][1] - route[j][1]);
+      var score = Math.hypot(x - route[i][0], y - route[i][1]) + rest;
+      if (score < bestScore) { bestScore = score; best = { x: route[i][0], y: route[i][1], rest: rest }; }
+    }
+    return best;
+  }
+  function cpuScore(holeIdx, sim, target) {
+    if (sim.sunk) return -1000;
+    var h = HOLES[holeIdx];
+    var s = Math.hypot(sim.x - target.x, sim.y - target.y) + target.rest * 0.92;
+    if (sim.water) s += 420;
+    if ((h.sand || []).some(function (r) { return inRect(sim.x, sim.y, r); })) s += 18;
+    return s;
+  }
+  function cpuPlan(holeIdx, x, y, mill) {
+    var target = cpuTarget(holeIdx, x, y);
+    var baseA = Math.atan2(target.y - y, target.x - x);
+    var best = null, bestScore = 1e18;
+    function tryShot(a, p) {
+      var sim = simulate(holeIdx, x, y, { a: a, p: p, m: mill });
+      var s = cpuScore(holeIdx, sim, target);
+      if (s < bestScore) { bestScore = s; best = { a: a, p: p }; }
+    }
+    var ai, pi;
+    for (ai = -15; ai <= 15; ai++) for (pi = 0; pi <= 15; pi++) tryShot(baseA + ai * 0.06, 0.06 + pi * 0.062);
+    var ca = best.a, cp = best.p;
+    for (ai = -4; ai <= 4; ai++) for (pi = -4; pi <= 4; pi++)
+      tryShot(ca + ai * 0.015, clamp(cp + pi * 0.015, 0.03, 1));
+    return best;
+  }
+  function cpuIntent(holeIdx, x, y, mill, lvl) {
+    var plan = cpuPlan(holeIdx, x, y, mill);
+    var L = LEVELS[lvl];
+    return {
+      a: plan.a + gauss() * L.aSig,
+      p: clamp(plan.p + gauss() * L.pSig, 0.03, 1),
+      m: mill
+    };
+  }
+  /* whole CPU round in simulation (calibration / tests) */
+  function cpuRound(lvl) {
+    var total = 0, card = [];
+    for (var hi = 0; hi < HOLES.length; hi++) {
+      var x = HOLES[hi].start[0], y = HOLES[hi].start[1], strokes = 0, mill = hi * 0.7;
+      while (strokes < MAXS) {
+        var intent = cpuIntent(hi, x, y, mill, lvl);
+        var sim = simulate(hi, x, y, intent);
+        strokes += sim.water ? 2 : 1;
+        mill += sim.steps * STEP * (HOLES[hi].mill ? HOLES[hi].mill.w : 0) + 0.8;
+        x = sim.x; y = sim.y;
+        if (sim.sunk) break;
+      }
+      strokes = Math.min(strokes, MAXS);
+      card.push(strokes); total += strokes;
+    }
+    return { total: total, card: card };
   }
 
-  function update(dt) {
-    bannerT = Math.max(0, bannerT - dt);
-    for (let i = 0; i < 4; i++) step(dt / 4);
-    if (!ball.moving && !sunk && kAim.charging) kAim.p = Math.min(1, kAim.p + dt * 0.9);
-    const kd = (PP.keys.ArrowRight || PP.keys.KeyD ? 1 : 0) - (PP.keys.ArrowLeft || PP.keys.KeyA ? 1 : 0);
-    if (kd) kAim.a += kd * dt * 2;
-    if (sunk) {
-      sinkT += dt;
-      if (sinkT > 1.9) { holeIdx++; if (holeIdx >= HOLES.length) { holeIdx = HOLES.length - 1; sunk = false; sinkT = -999; finishRound(); } else loadHole(); }
+  /* ---------- match state ---------- */
+  var mode = 'solo';           /* solo | cpu | duo | online */
+  var playing = false, paused = false, panelOpen = false, panelKind = '';
+  var level = clamp(store('level') === null ? 1 : store('level'), 0, 2);
+  var G = null;
+  var room = null, mySlot = 0;
+  var stateSeq = 0, appliedSeq = 0, replayedKey = '', pendingSnap = null;
+  var againMe = false, againPeer = false, counted = false;
+  var lastPeerSeen = 0, lastPeerBeat = 0, beatTimer = 0, waitingShown = false, hiddenSince = 0;
+  var fxParts = [];
+
+  function nPlayers() { return mode === 'solo' ? 1 : 2; }
+  function slotName(slot) {
+    if (mode === 'solo') return 'You';
+    if (mode === 'cpu') return slot === 0 ? 'You' : 'CPU';
+    if (mode === 'duo') return 'Player ' + (slot + 1);
+    return slot === mySlot ? 'You' : 'Rival';
+  }
+  function isCpuTurn() { return mode === 'cpu' && G && G.cur === 1 && G.phase === 'aim'; }
+  function isMyTurn() {
+    if (!G || G.phase !== 'aim') return false;
+    if (mode === 'online') return G.cur === mySlot;
+    if (mode === 'cpu') return G.cur === 0;
+    return true;
+  }
+  function totalOf(slot) {
+    var t = 0;
+    for (var i = 0; i < HOLES.length; i++) if (G.card[slot][i]) t += G.card[slot][i];
+    if (G.hole < HOLES.length && !G.balls[slot].done) t += G.balls[slot].strokes;
+    return t;
+  }
+  function newMatch(firstMatch) {
+    G = {
+      hole: 0, card: [[], []], balls: [], cur: firstMatch, firstMatch: firstMatch,
+      phase: 'aim', msg: '', msgT: 0, msgCol: '#fff', cpuT: 1, waitT: 0,
+      roll: null, viewBalls: null, mill: 0, aim: null,
+      kAim: { a: 0, p: 0, charging: false }, over: false, winner: -1, sinkAnim: 0
+    };
+    counted = false;
+    loadHole();
+  }
+  function loadHole() {
+    var h = HOLES[G.hole];
+    var dx = h.hole[0] - h.start[0], dy = h.hole[1] - h.start[1];
+    var len = Math.hypot(dx, dy) || 1;
+    var px = -dy / len, py = dx / len;
+    G.balls = [];
+    for (var i = 0; i < 2; i++) {
+      var off = nPlayers() === 2 ? (i === 0 ? -15 : 15) : 0;
+      G.balls.push({
+        x: clamp(h.start[0] + px * off, BR + 2, FW - BR - 2),
+        y: clamp(h.start[1] + py * off, BR + 2, FH - BR - 2),
+        strokes: 0, sunk: false, done: false
+      });
+    }
+    G.cur = G.hole % 2 === 0 ? G.firstMatch : 1 - G.firstMatch;
+    if (nPlayers() === 1) G.cur = 0;
+    G.phase = (mode === 'online' && G.cur !== mySlot) ? 'waitpeer' : 'aim'; G.roll = null; G.viewBalls = null; G.aim = null; G.sinkAnim = 0;
+    resetKAim();
+    say('Hole ' + (G.hole + 1) + ' · Par ' + h.par, '#ffd166', 1.6);
+    announceTurn();
+    autosave();
+  }
+  function resetKAim() {
+    var h = HOLES[G.hole], b = G.balls[G.cur];
+    G.kAim = { a: Math.atan2(h.hole[1] - b.y, h.hole[0] - b.x), p: 0, charging: false };
+  }
+  function say(t, c, d) { G.msg = t; G.msgT = d || 1.6; G.msgCol = c || '#fff'; }
+  function announceTurn() {
+    if (!G || G.over) return;
+    var h = HOLES[G.hole];
+    var t = 'Hole ' + (G.hole + 1) + ' of 9, par ' + h.par + '. ';
+    if (nPlayers() === 2) t += slotName(0) + ' ' + totalOf(0) + ', ' + slotName(1) + ' ' + totalOf(1) + '. ';
+    t += slotName(G.cur) + ' to putt, stroke ' + (G.balls[G.cur].strokes + 1) + '.';
+    announce(t);
+  }
+  function autosave() {
+    if (mode === 'online' || !playing || !G || G.over) return;
+    store('save', {
+      mode: mode, level: level, hole: G.hole, card: G.card,
+      balls: G.balls, cur: G.cur, firstMatch: G.firstMatch
+    });
+    syncContinue();
+  }
+  function syncContinue() {
+    var s = store('save');
+    if (s && s.mode && s.hole < HOLES.length) {
+      continueBtn.textContent = 'Continue round — hole ' + (s.hole + 1) +
+        (s.mode === 'solo' ? '' : s.mode === 'cpu' ? ' vs Computer' : ', 2 players');
+      continueBtn.classList.remove('hidden');
+    } else continueBtn.classList.add('hidden');
+  }
+
+  /* ---------- shot flow ---------- */
+  function cloneBalls(list) {
+    return list.map(function (b) {
+      return { x: b.x, y: b.y, strokes: b.strokes, sunk: b.sunk, done: b.done };
+    });
+  }
+  function shotKey(slot) {
+    return G.hole + '-' + (G.balls[0].strokes + G.balls[1].strokes) + '-' + slot;
+  }
+  function fxEvent(kind, sp, x, y) {
+    if (kind === 'bounce') sBounce(sp);
+    else if (kind === 'bumper') { sBumper(); burst(x, y, ['#ff5d8f', '#fff'], 6); }
+    else if (kind === 'splash') { sSplash(); burst(x, y, ['#7fd3ff', '#fff'], 16); }
+    else if (kind === 'sink') sSink();
+  }
+  function burst(x, y, cols, n) {
+    if (reduced) return;
+    for (var i = 0; i < n; i++) {
+      var a = Math.random() * Math.PI * 2, v = 40 + Math.random() * 160;
+      fxParts.push({ x: x, y: y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 60, t: 0, life: 0.7, col: cols[i % cols.length] });
+    }
+  }
+  /* apply a resolved sim to the authoritative state; returns banner */
+  function applyOutcome(slot, sim) {
+    var b = G.balls[slot], h = HOLES[G.hole];
+    b.strokes += sim.water ? 2 : 1;
+    b.x = sim.x; b.y = sim.y;
+    var banner = null;
+    if (sim.water) banner = 'Water! +1 stroke';
+    if (sim.sunk) {
+      b.sunk = true; b.done = true;
+      var diff = b.strokes - h.par;
+      banner = b.strokes === 1 ? 'Hole in one!' : diff <= -2 ? 'Eagle!' : diff === -1 ? 'Birdie!'
+        : diff === 0 ? 'Par' : diff === 1 ? 'Bogey' : diff === 2 ? 'Double bogey' : '+' + diff;
+      if (diff <= 0) burst(h.hole[0], h.hole[1], ['#ffd166', '#fff', '#06d6a0', '#ff5d8f'], 36);
+    } else if (b.strokes >= MAXS) {
+      b.strokes = MAXS; b.done = true;
+      banner = 'Max ' + MAXS + ' strokes';
+    }
+    if (b.done) G.card[slot][G.hole] = b.strokes;
+    if (banner) say((nPlayers() === 2 ? slotName(slot) + ': ' : '') + banner,
+      sim.water ? '#7fd3ff' : '#ffd166', 1.8);
+    return banner;
+  }
+  function allDone() {
+    return G.balls.slice(0, nPlayers()).every(function (b) { return b.done; });
+  }
+  /* decide what happens after a resolved shot (authoritative) */
+  function advanceAfterShot(slot) {
+    if (allDone()) {
+      G.phase = 'holeEnd'; G.waitT = 2.4;
+      var h = HOLES[G.hole];
+      if (nPlayers() === 2) {
+        say('Hole ' + (G.hole + 1) + ': ' + slotName(0) + ' ' + G.card[0][G.hole] +
+          ' — ' + G.card[1][G.hole] + ' ' + slotName(1), '#fff', 2.4);
+      }
+      announce('Hole ' + (G.hole + 1) + ' complete. ' +
+        (nPlayers() === 2 ? slotName(0) + ' ' + totalOf(0) + ', ' + slotName(1) + ' ' + totalOf(1) + '.' : 'Total ' + totalOf(0) + '.'));
+      if (h.par === 0) return;
+    } else {
+      var other = 1 - slot;
+      G.cur = (nPlayers() === 2 && !G.balls[other].done) ? other : slot;
+      G.phase = (mode === 'online' && G.cur !== mySlot) ? 'waitpeer' : 'aim'; G.cpuT = 0.9;
+      resetKAim();
+      announceTurn();
+    }
+    autosave();
+  }
+  function beginRollVisual(slot, intent, preBalls, replay) {
+    var b = preBalls[slot];
+    G.viewBalls = cloneBalls(preBalls);
+    G.roll = {
+      slot: slot, intent: intent, replay: replay, fast: false, acc: 0,
+      sim: createSim(G.hole, b.x, b.y, intent)
+    };
+    G.phase = replay ? 'replay' : 'roll';
+    sPutt(intent.p);
+  }
+  function shootLive(intent) {
+    var slot = G.cur;
+    if (mode === 'online' && !room.isHost) {
+      /* guest: host re-simulates and broadcasts; we watch the replay */
+      G.phase = 'waitpeer';
+      sendToHost({ k: 'putt', hole: G.hole, intent: intent });
+      announce('Putt sent. Waiting for the result…');
+      return;
+    }
+    var pre = cloneBalls(G.balls);
+    G.rollPre = pre; G.rollKey = shotKey(slot);
+    beginRollVisual(slot, intent, pre, false);
+  }
+  function finishRoll() {
+    var roll = G.roll, sim = roll.sim, slot = roll.slot;
+    G.roll = null; G.viewBalls = null;
+    if (roll.replay) { afterReplay(); return; }
+    applyOutcome(slot, sim);
+    advanceAfterShot(slot);
+    if (mode === 'online' && room && room.isHost) {
+      broadcast({ slot: slot, key: G.rollKey, intent: roll.intent, pre: G.rollPre });
+    }
+    if (G.phase === 'holeEnd' && G.hole >= HOLES.length - 1) { /* finish after banner */ }
+  }
+  function afterReplay() {
+    if (pendingSnap) { var s = pendingSnap; pendingSnap = null; applySnapshot(s, true); return; }
+    if (G.over) { G.phase = 'over'; gameOverPanel(); return; }
+    if (G.authPhase === 'holeEnd') { G.phase = 'holeEnd'; G.waitT = Math.max(G.waitT || 0, 1.8); return; }
+    G.phase = (mode === 'online' && G.cur !== mySlot) ? 'waitpeer' : 'aim';
+    resetKAim();
+    announceTurn();
+  }
+  function stepRoll(dt) {
+    var roll = G.roll;
+    if (!roll) return;
+    roll.acc += dt * (roll.fast ? 6 : 1);
+    var steps = Math.floor(roll.acc / STEP);
+    roll.acc -= steps * STEP;
+    for (var i = 0; i < steps && !roll.sim.done; i++) stepSim(roll.sim, fxEvent);
+    if (roll.sim.done) finishRoll();
+  }
+  function nextHole() {
+    if (G.hole >= HOLES.length - 1) { finishMatch(); return; }
+    G.hole++;
+    loadHole();
+    if (mode === 'online' && room && room.isHost) broadcast(null);
+  }
+  function finishMatch() {
+    G.over = true; G.phase = 'over';
+    if (nPlayers() === 2) {
+      var t0 = totalOf(0), t1 = totalOf(1);
+      G.winner = t0 < t1 ? 0 : t1 < t0 ? 1 : -1;
+    }
+    if (!counted) {
+      counted = true;
+      if (mode === 'solo') {
+        var total = totalOf(0), best = store('best');
+        if (!best || total < best) store('best', total);
+      }
+      if (mode === 'cpu' && G.winner === 0) store('wins', (store('wins') || 0) + 1);
+      if (mode !== 'online') store('save', null);
+      syncContinue();
+    }
+    if (mode === 'online' && room && room.isHost) broadcast(null);
+    gameOverPanel();
+  }
+  function cardText(slot) {
+    return HOLES.map(function (h, i) { return (i + 1) + ':' + (G.card[slot][i] || '–'); }).join('  ');
+  }
+  function gameOverPanel() {
+    var title, text;
+    if (mode === 'solo') {
+      var total = totalOf(0), best = store('best') || total;
+      var diff = total - PAR;
+      title = total <= best ? 'New best round!' : 'Round complete';
+      text = total + ' strokes (' + (diff === 0 ? 'even par' : diff > 0 ? '+' + diff : diff) + ')\n' +
+        cardText(0) + '\nBest: ' + best + ' · Par ' + PAR;
+      if (total <= PAR) sWin();
+    } else {
+      var t0 = totalOf(0), t1 = totalOf(1);
+      if (G.winner < 0) { title = 'All square!'; text = 'Both finish on ' + t0 + ' strokes.'; }
+      else {
+        title = slotName(G.winner) + (mode === 'duo' || G.winner === mySlot || (mode === 'cpu' && G.winner === 0) ? ' win!' : ' wins!');
+        if (mode === 'cpu') title = G.winner === 0 ? 'You win!' : 'CPU wins';
+        if (mode === 'online') title = G.winner === mySlot ? 'You win!' : 'Rival wins';
+        text = slotName(0) + ' ' + t0 + ' — ' + t1 + ' ' + slotName(1) + ' (par ' + PAR + ')';
+      }
+      text += '\n' + BALLCOL[0].mark + ' ' + cardText(0) + '\n' + BALLCOL[1].mark + ' ' + cardText(1);
+      var iWon = (mode === 'cpu' && G.winner === 0) || (mode === 'online' && G.winner === mySlot) || mode === 'duo';
+      if (G.winner >= 0) { if (iWon) sWin(); else sLose(); }
+    }
+    announce(title + ' ' + text.replace(/\n/g, ' '));
+    if (mode === 'online') {
+      showPanel('Match over', title, text, 'Rematch', requestRematch, 'Leave match', openMenu, 'over');
+    } else {
+      showPanel('Round over', title, text, 'Play again', function () { startLocal(mode); }, 'Main menu', openMenu, 'over');
     }
   }
 
-  // ── VISTA ───────────────────────────────────────
-  function layout() {
-    const top = 56, bottom = 12;
-    const rot = PP.H > PP.W * 1.1;
-    const w = rot ? FH : FW, h = rot ? FW : FH;
-    const s = Math.min((PP.W - 44) / w, (PP.H - top - bottom - 28) / h);
-    view = { s, rot, x: (PP.W - w * s) / 2, y: top + 14 + (PP.H - top - bottom - 28 - h * s) / 2 };
+  /* ---------- online: host arbitrates, turn-based ---------- */
+  function sendToHost(msg) {
+    if (!room.sendDirect(msg, { reliable: true })) room.send(msg.k, msg);
   }
-  function toScreen(x, y) { return view.rot ? { x: view.x + (FH - y) * view.s, y: view.y + x * view.s } : { x: view.x + x * view.s, y: view.y + y * view.s }; }
-  function toField(px, py) { return view.rot ? { x: (py - view.y) / view.s, y: FH - (px - view.x) / view.s } : { x: (px - view.x) / view.s, y: (py - view.y) / view.s }; }
-  // vettore schermo → campo (senza traslazione)
-  function vecToField(dx, dy) { return view.rot ? { x: dy, y: -dx } : { x: dx, y: dy }; }
+  function snapshot(lastShot) {
+    return {
+      seq: ++stateSeq, hole: G.hole, card: G.card, balls: cloneBalls(G.balls),
+      cur: G.cur, firstMatch: G.firstMatch,
+      phase: G.over ? 'over' : G.phase === 'holeEnd' ? 'holeEnd' : 'aim',
+      over: G.over, winner: G.winner, lastShot: lastShot || null
+    };
+  }
+  function broadcast(lastShot) { if (room) room.replaceState(snapshot(lastShot)); }
+  function validIntent(it) {
+    if (!it || !isFinite(it.a) || !isFinite(it.p) || !isFinite(it.m)) return null;
+    if (it.p < 0.02 || it.p > 1) return null;
+    return { a: it.a, p: it.p, m: it.m };
+  }
+  function hostReceive(msg) {
+    if (!room || !room.isHost || !G) return;
+    if (msg.k === 'putt') {
+      if (G.over || G.cur !== 1 || G.phase !== 'waitpeer' || msg.hole !== G.hole) return;
+      var intent = validIntent(msg.intent);
+      if (!intent) return;
+      var pre = cloneBalls(G.balls), key = shotKey(1);
+      var sim = simulate(G.hole, pre[1].x, pre[1].y, intent); /* host re-simulates exactly */
+      applyOutcome(1, sim);
+      advanceAfterShot(1);
+      G.authPhase = G.phase;
+      broadcast({ slot: 1, key: key, intent: intent, pre: pre });
+      beginRollVisual(1, intent, pre, true);   /* watch the rival's putt */
+    } else if (msg.k === 'again') { againPeer = true; checkRematch(); }
+  }
+  function guestReceive(msg) {
+    if (!room || room.isHost || !G) return;
+    if (msg.k === 'again') { againPeer = true; checkRematch(); }
+  }
+  function applySnapshot(snap, force) {
+    if (!snap || snap.seq <= appliedSeq) return;
+    if (room && room.isHost) { appliedSeq = snap.seq; return; }
+    if (G && G.phase === 'replay' && !force) { pendingSnap = snap; return; }
+    appliedSeq = snap.seq;
+    if (!G) newMatch(snap.firstMatch);
+    G.hole = snap.hole; G.card = snap.card; G.balls = cloneBalls(snap.balls);
+    G.cur = snap.cur; G.firstMatch = snap.firstMatch;
+    G.over = snap.over; G.winner = snap.winner; G.authPhase = snap.phase;
+    var lt = snap.lastShot;
+    if (lt && replayedKey !== lt.key) {
+      replayedKey = lt.key;
+      beginRollVisual(lt.slot, lt.intent, lt.pre, true);
+      return;
+    }
+    if (panelKind === 'again-wait') hidePanel();
+    againMe = false; againPeer = false;
+    if (G.over) { G.phase = 'over'; gameOverPanel(); }
+    else if (snap.phase === 'holeEnd') { G.phase = 'holeEnd'; G.waitT = 2.4; }
+    else {
+      G.phase = G.cur === mySlot ? 'aim' : 'waitpeer';
+      resetKAim();
+      announceTurn();
+    }
+  }
+  function requestRematch() {
+    againMe = true;
+    if (room) { if (!room.sendDirect({ k: 'again' }, { reliable: true })) room.send('again', { k: 'again' }); }
+    showPanel('Match over', 'Waiting for your rival', 'Waiting for your rival to accept the rematch…',
+      'Waiting…', function () {}, 'Leave match', openMenu, 'again-wait');
+    checkRematch();
+  }
+  function checkRematch() {
+    if (!room || !room.isHost || !againMe || !againPeer) return;
+    againMe = false; againPeer = false;
+    hidePanel();
+    store('played', (store('played') || 0) + 1);
+    newMatch(1 - G.firstMatch);   /* first to play swaps */
+    replayedKey = ''; pendingSnap = null;
+    G.phase = G.cur === mySlot ? 'aim' : 'waitpeer';
+    broadcast(null);
+  }
+  function startOnline(r) {
+    room = r; mode = 'online'; mySlot = r.isHost ? 0 : 1;
+    playing = true; paused = false; againMe = false; againPeer = false;
+    stateSeq = 0; appliedSeq = 0; waitingShown = false; replayedKey = ''; pendingSnap = null;
+    lastPeerSeen = performance.now(); lastPeerBeat = 0; beatTimer = 0;
+    store('played', (store('played') || 0) + 1);
+    startEl.classList.add('hidden');
+    cornerEl.classList.remove('hidden');
+    hidePanel();
+    newMatch(0);                  /* host plays first on hole 1 */
+    G.phase = G.cur === mySlot ? 'aim' : 'waitpeer';
+    if (r.isHost) broadcast(null);
+    r.on('state', function (s) { lastPeerSeen = performance.now(); if (s) applySnapshot(s); });
+    r.on('event', function (e) {
+      if (e.mine) return;
+      lastPeerSeen = performance.now();
+      var msg = e.d || {}; msg.k = msg.k || e.type;
+      if (r.isHost) hostReceive(msg); else guestReceive(msg);
+    });
+    r.on('direct-message', function (msg) {
+      lastPeerSeen = performance.now();
+      if (r.isHost) hostReceive(msg); else guestReceive(msg);
+    });
+    r.on('players-data', function (all) {
+      Object.keys(all || {}).forEach(function (uid) {
+        if (uid !== r.uid && all[uid] && all[uid].t && all[uid].t !== lastPeerBeat) {
+          lastPeerBeat = all[uid].t; lastPeerSeen = performance.now();
+        }
+      });
+    });
+    r.on('player-left', function () { leftAlone('Your rival left the game.'); });
+    r.on('closed', function (ev) { if (ev && ev.reason !== 'left') leftAlone('The game was closed.'); });
+  }
+  function leftAlone(text) {
+    if (!playing || mode !== 'online') return;
+    showPanel('Online', text, text, 'Main menu', openMenu, 'Main menu', openMenu, 'left');
+  }
+  function leaveOnline() {
+    if (room) { var r = room; room = null; try { r.leave(); } catch (e) {} }
+  }
 
-  function draw(ctx, W, Hh) {
+  /* ---------- view / drawing ---------- */
+  var view = { w: 0, h: 0, dpr: 1, s: 1, x: 0, y: 0, rot: false };
+  function resize() {
+    view.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    view.w = canvas.clientWidth; view.h = canvas.clientHeight;
+    canvas.width = Math.round(view.w * view.dpr);
+    canvas.height = Math.round(view.h * view.dpr);
     layout();
-    ctx.fillStyle = '#163d27'; ctx.fillRect(0, 0, W, Hh);
-    for (let i = 0; i < 40; i++) { ctx.fillStyle = 'rgba(255,255,255,.03)'; ctx.beginPath(); ctx.arc((i * 137) % W, (i * 89) % Hh, 30 + (i % 5) * 10, 0, 7); ctx.fill(); }
-    if (holeIdx === undefined) { holeIdx = 0; card = []; loadHole(); }
-    const h = H();
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', function () { setTimeout(resize, 120); });
+  function layout() {
+    var top = 62, bottom = 46;
+    view.rot = view.h > view.w * 1.1;
+    var w = view.rot ? FH : FW, h = view.rot ? FW : FH;
+    view.s = Math.min((view.w - 44) / w, (view.h - top - bottom - 20) / h);
+    view.x = (view.w - w * view.s) / 2;
+    view.y = top + 10 + (view.h - top - bottom - 20 - h * view.s) / 2;
+  }
+  function vecToField(dx, dy) { return view.rot ? { x: dy, y: -dx } : { x: dx, y: dy }; }
+  function rr(x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+  function text(t, x, y, size, col, align, weight) {
+    ctx.font = (weight || 700) + ' ' + size + 'px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = col; ctx.textAlign = align || 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(t, x, y);
+  }
+  function circle(x, y, r, col) {
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  }
+  function palette() {
+    return isDark()
+      ? { bg: '#0f2c1c', grassA: '#2c7a45', grassB: '#35924f', wood: '#7a4e24', sand: '#d9c084', water: '#1f6fa8' }
+      : { bg: '#dcefe0', grassA: '#3fae5a', grassB: '#48b964', wood: '#8a5a2b', sand: '#ecd59a', water: '#2f8fd6' };
+  }
+  function drawBall(b, slot, tNow) {
+    var r = BR;
+    if (b.sunk) r = BR * Math.max(0.25, 1 - G.sinkAnim * 1.5);
+    circle(b.x + 2, b.y + 3, r, 'rgba(0,0,0,.25)');
+    if (mode === 'solo') {
+      var g = ctx.createRadialGradient(b.x - 3, b.y - 3, 1, b.x, b.y, r);
+      g.addColorStop(0, '#fff'); g.addColorStop(1, '#d6dbe3');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, 7); ctx.fill();
+    } else {
+      circle(b.x, b.y, r, BALLCOL[slot].col);
+      ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(b.x, b.y, r - 0.8, 0, 7); ctx.stroke();
+      if (slot === 0) circle(b.x, b.y, 3, '#fff');
+      else { ctx.fillStyle = '#fff'; ctx.fillRect(b.x - 3, b.y - 3, 6, 6); }
+    }
+    if (playing && G.phase === 'aim' && G.cur === slot && !b.done) {
+      ctx.strokeStyle = 'rgba(255,209,102,' + (0.65 + 0.35 * Math.sin(tNow * 4)) + ')';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(b.x, b.y, BR + 6, 0, 7); ctx.stroke();
+    }
+  }
+  function draw(tNow) {
+    layout();
+    var pal = palette();
+    ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+    ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, view.w, view.h);
+    if (!G) return;
+    var h = HOLES[G.hole];
     ctx.save();
     if (view.rot) { ctx.translate(view.x + FH * view.s, view.y); ctx.rotate(Math.PI / 2); ctx.scale(view.s, view.s); }
     else { ctx.translate(view.x, view.y); ctx.scale(view.s, view.s); }
-    // bordo e prato a scacchi
-    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 24; ctx.shadowOffsetY = 8;
-    PP.rr(-14, -14, FW + 28, FH + 28, 18); ctx.fillStyle = '#8a5a2b'; ctx.fill(); ctx.restore();
-    ctx.fillStyle = '#3fae5a'; ctx.fillRect(0, 0, FW, FH);
-    for (let y = 0; y < FH; y += 50) for (let x = 0; x < FW; x += 50) if ((x + y) / 50 % 2) { ctx.fillStyle = '#48b964'; ctx.fillRect(x, y, 50, 50); }
-    if (h.slope) { const r = h.slope.r; ctx.fillStyle = 'rgba(0,0,0,.08)'; ctx.fillRect(r.x, r.y, r.w, r.h); ctx.fillStyle = 'rgba(255,255,255,.35)'; for (let yy = r.y + 40; yy < r.y + r.h; yy += 90) for (let xx = r.x + 40; xx < r.x + r.w; xx += 80) { ctx.beginPath(); ctx.moveTo(xx - 10, yy - 6); ctx.lineTo(xx, yy + 6); ctx.lineTo(xx + 10, yy - 6); ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.stroke(); } }
-    for (const r of h.sand || []) { PP.rr(r.x, r.y, r.w, r.h, 30); ctx.fillStyle = '#ecd59a'; ctx.fill(); ctx.fillStyle = 'rgba(160,120,60,.25)'; for (let i = 0; i < 60; i++) ctx.fillRect(r.x + 10 + (i * 37) % (r.w - 20), r.y + 10 + (i * 53) % (r.h - 20), 3, 3); }
-    for (const r of h.water || []) { ctx.fillStyle = '#2f8fd6'; ctx.fillRect(r.x, r.y, r.w, r.h); ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 2; for (let yy = r.y + 14; yy < r.y + r.h; yy += 22) { ctx.beginPath(); for (let xx = r.x + 6; xx < r.x + r.w - 6; xx += 4) ctx.lineTo(xx, yy + Math.sin(xx * 0.12 + PP.time * 3) * 3); ctx.stroke(); } }
-    // buca e bandierina
-    ctx.fillStyle = '#123'; ctx.beginPath(); ctx.arc(h.hole[0], h.hole[1], HR, 0, 7); ctx.fill();
-    // bandierina sempre dritta sullo schermo, anche col campo ruotato
-    const up = view.rot ? [-1, 0] : [0, -1], rt = view.rot ? [0, -1] : [1, 0];
-    const P = (a, b) => [h.hole[0] + up[0] * a + rt[0] * b, h.hole[1] + up[1] * a + rt[1] * b];
-    ctx.strokeStyle = '#ddd'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(...P(0, 0)); ctx.lineTo(...P(60, 0)); ctx.stroke();
-    ctx.fillStyle = '#ff5d5d'; ctx.beginPath(); ctx.moveTo(...P(60, 0)); ctx.lineTo(...P(50, 30 + Math.sin(PP.time * 4) * 3)); ctx.lineTo(...P(40, 0)); ctx.fill();
-    for (const r of h.walls || []) { ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.fillRect(r.x + 4, r.y + 5, r.w, r.h); ctx.fillStyle = '#a0682f'; ctx.fillRect(r.x, r.y, r.w, r.h); ctx.fillStyle = 'rgba(255,255,255,.15)'; ctx.fillRect(r.x, r.y, r.w, 4); }
-    for (const [bx, by, br] of h.bumpers || []) { PP.circle(bx + 3, by + 4, br, 'rgba(0,0,0,.2)'); PP.circle(bx, by, br, '#ff5d8f'); PP.circle(bx, by, br * 0.6, '#ffc2d6'); }
-    if (h.mill) {
-      const { x, y, len } = h.mill;
-      ctx.lineCap = 'round';
-      for (let k = 0; k < 2; k++) { const a = mill + k * Math.PI / 2; ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.lineWidth = 14; ctx.beginPath(); ctx.moveTo(x - Math.cos(a) * len + 4, y - Math.sin(a) * len + 5); ctx.lineTo(x + Math.cos(a) * len + 4, y + Math.sin(a) * len + 5); ctx.stroke(); ctx.strokeStyle = '#f1f1f1'; ctx.lineWidth = 10; ctx.beginPath(); ctx.moveTo(x - Math.cos(a) * len, y - Math.sin(a) * len); ctx.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len); ctx.stroke(); }
-      PP.circle(x, y, 12, '#c0392b');
-    }
-    // mira
-    if (PP.state === 'playing' && !ball.moving && !sunk) {
-      let dir = null, pw = 0;
-      if (aiming && aiming.cur) { const d = vecToField(aiming.sx - aiming.cur.x, aiming.sy - aiming.cur.y); const len = Math.hypot(d.x, d.y); if (len > 6) { dir = { x: d.x / len, y: d.y / len }; pw = clamp(len / (170 * view.s), 0, 1); } }
-      else if (kAim.charging || PP.keys) { dir = { x: Math.cos(kAim.a), y: Math.sin(kAim.a) }; pw = kAim.charging ? kAim.p : 0.25; if (aiming) dir = null; }
-      if (dir) {
-        ctx.setLineDash([6, 8]); ctx.lineWidth = 4; ctx.strokeStyle = pw > 0.85 ? '#ff6b6b' : '#fff';
-        ctx.beginPath(); ctx.moveTo(ball.x, ball.y); ctx.lineTo(ball.x + dir.x * (40 + pw * 220), ball.y + dir.y * (40 + pw * 220)); ctx.stroke(); ctx.setLineDash([]);
-        PP.circle(ball.x + dir.x * (40 + pw * 220), ball.y + dir.y * (40 + pw * 220), 6, pw > 0.85 ? '#ff6b6b' : '#fff');
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,.4)'; ctx.shadowBlur = 22; ctx.shadowOffsetY = 7;
+    rr(-14, -14, FW + 28, FH + 28, 18); ctx.fillStyle = pal.wood; ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = pal.grassA; ctx.fillRect(0, 0, FW, FH);
+    for (var y = 0; y < FH; y += 50) for (var x = 0; x < FW; x += 50)
+      if ((x + y) / 50 % 2) { ctx.fillStyle = pal.grassB; ctx.fillRect(x, y, 50, 50); }
+    if (h.slope) {
+      var sr = h.slope.r;
+      ctx.fillStyle = 'rgba(0,0,0,.10)'; ctx.fillRect(sr.x, sr.y, sr.w, sr.h);
+      ctx.strokeStyle = 'rgba(255,255,255,.4)'; ctx.lineWidth = 3;
+      for (var yy = sr.y + 40; yy < sr.y + sr.h; yy += 90) for (var xx = sr.x + 40; xx < sr.x + sr.w; xx += 80) {
+        ctx.beginPath(); ctx.moveTo(xx - 10, yy - 6); ctx.lineTo(xx, yy + 6); ctx.lineTo(xx + 10, yy - 6); ctx.stroke();
       }
     }
-    // pallina
-    let br = BR;
-    if (sunk) br = BR * Math.max(0, 1 - sinkT * 2);
-    if (br > 0.5) { PP.circle(ball.x + 2, ball.y + 3, br, 'rgba(0,0,0,.25)'); const g = ctx.createRadialGradient(ball.x - 3, ball.y - 3, 1, ball.x, ball.y, br); g.addColorStop(0, '#fff'); g.addColorStop(1, '#d6dbe3'); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(ball.x, ball.y, br, 0, 7); ctx.fill(); }
+    (h.sand || []).forEach(function (r) {
+      rr(r.x, r.y, r.w, r.h, 30); ctx.fillStyle = pal.sand; ctx.fill();
+      ctx.fillStyle = 'rgba(160,120,60,.3)';
+      for (var i = 0; i < 60; i++) ctx.fillRect(r.x + 10 + (i * 37) % (r.w - 20), r.y + 10 + (i * 53) % (r.h - 20), 3, 3);
+    });
+    (h.water || []).forEach(function (r) {
+      ctx.fillStyle = pal.water; ctx.fillRect(r.x, r.y, r.w, r.h);
+      ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 2;
+      for (var wy = r.y + 14; wy < r.y + r.h; wy += 22) {
+        ctx.beginPath();
+        for (var wx = r.x + 6; wx < r.x + r.w - 6; wx += 4)
+          ctx.lineTo(wx, wy + Math.sin(wx * 0.12 + (reduced ? 0 : tNow * 3)) * 3);
+        ctx.stroke();
+      }
+    });
+    /* tee marker + hole + flag */
+    circle(h.start[0], h.start[1], 5, 'rgba(255,255,255,.55)');
+    circle(h.hole[0], h.hole[1], HR, '#10222e');
+    ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(h.hole[0], h.hole[1], HR, 0, 7); ctx.stroke();
+    var up = view.rot ? [-1, 0] : [0, -1], rt = view.rot ? [0, -1] : [1, 0];
+    function P(a, b) { return [h.hole[0] + up[0] * a + rt[0] * b, h.hole[1] + up[1] * a + rt[1] * b]; }
+    ctx.strokeStyle = '#e8edf2'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(P(0, 0)[0], P(0, 0)[1]); ctx.lineTo(P(60, 0)[0], P(60, 0)[1]); ctx.stroke();
+    ctx.fillStyle = '#ff5d5d';
+    ctx.beginPath();
+    ctx.moveTo(P(60, 0)[0], P(60, 0)[1]);
+    ctx.lineTo(P(50, 30 + (reduced ? 0 : Math.sin(tNow * 4) * 3))[0], P(50, 30 + (reduced ? 0 : Math.sin(tNow * 4) * 3))[1]);
+    ctx.lineTo(P(40, 0)[0], P(40, 0)[1]);
+    ctx.fill();
+    (h.walls || []).forEach(function (r) {
+      ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.fillRect(r.x + 4, r.y + 5, r.w, r.h);
+      ctx.fillStyle = pal.wood; ctx.fillRect(r.x, r.y, r.w, r.h);
+      ctx.fillStyle = 'rgba(255,255,255,.16)'; ctx.fillRect(r.x, r.y, r.w, 4);
+    });
+    (h.bumpers || []).forEach(function (bp) {
+      circle(bp[0] + 3, bp[1] + 4, bp[2], 'rgba(0,0,0,.2)');
+      circle(bp[0], bp[1], bp[2], '#ff5d8f');
+      circle(bp[0], bp[1], bp[2] * 0.6, '#ffc2d6');
+      text('★', bp[0], bp[1] + 1, bp[2] * 0.8, '#a4133c', 'center', 900);
+    });
+    var millAngle = G.roll && HOLES[G.hole].mill ? G.roll.sim.mill : G.mill;
+    if (h.mill) {
+      ctx.lineCap = 'round';
+      for (var k = 0; k < 2; k++) {
+        var a = millAngle + k * Math.PI / 2;
+        ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.lineWidth = 14;
+        ctx.beginPath();
+        ctx.moveTo(h.mill.x - Math.cos(a) * h.mill.len + 4, h.mill.y - Math.sin(a) * h.mill.len + 5);
+        ctx.lineTo(h.mill.x + Math.cos(a) * h.mill.len + 4, h.mill.y + Math.sin(a) * h.mill.len + 5);
+        ctx.stroke();
+        ctx.strokeStyle = '#f1f1f1'; ctx.lineWidth = 10;
+        ctx.beginPath();
+        ctx.moveTo(h.mill.x - Math.cos(a) * h.mill.len, h.mill.y - Math.sin(a) * h.mill.len);
+        ctx.lineTo(h.mill.x + Math.cos(a) * h.mill.len, h.mill.y + Math.sin(a) * h.mill.len);
+        ctx.stroke();
+      }
+      circle(h.mill.x, h.mill.y, 12, '#c0392b');
+      circle(h.mill.x, h.mill.y, 4, '#fff');
+    }
+    /* balls (visual copy while rolling / replaying) */
+    var balls = G.viewBalls ? cloneBalls(G.viewBalls) : G.balls;
+    if (G.roll) { balls[G.roll.slot].x = G.roll.sim.x; balls[G.roll.slot].y = G.roll.sim.y; }
+    /* aim guide */
+    if (playing && G.phase === 'aim' && isMyTurn()) {
+      var b = balls[G.cur], dir = null, pw = 0;
+      if (G.aim && G.aim.cur) {
+        var d = vecToField(G.aim.sx - G.aim.cur.x, G.aim.sy - G.aim.cur.y);
+        var len = Math.hypot(d.x, d.y);
+        if (len > 6) { dir = { x: d.x / len, y: d.y / len }; pw = dragPower(len); }
+      } else if (!G.aim) {
+        dir = { x: Math.cos(G.kAim.a), y: Math.sin(G.kAim.a) };
+        pw = G.kAim.charging ? G.kAim.p : 0.22;
+      }
+      if (dir) {
+        ctx.setLineDash([6, 8]); ctx.lineWidth = 4;
+        ctx.strokeStyle = pw > 0.85 ? '#ff6b6b' : '#ffffff';
+        ctx.beginPath(); ctx.moveTo(b.x, b.y);
+        ctx.lineTo(b.x + dir.x * (40 + pw * 220), b.y + dir.y * (40 + pw * 220)); ctx.stroke();
+        ctx.setLineDash([]);
+        circle(b.x + dir.x * (40 + pw * 220), b.y + dir.y * (40 + pw * 220), 6, pw > 0.85 ? '#ff6b6b' : '#ffffff');
+      }
+    }
+    for (var i = nPlayers() - 1; i >= 0; i--) drawBall(balls[i], i, tNow);
+    fxParts.forEach(function (f) {
+      ctx.globalAlpha = Math.max(0, 1 - f.t / f.life);
+      circle(f.x, f.y, 3.5, f.col);
+      ctx.globalAlpha = 1;
+    });
     ctx.restore();
-    PP.drawFx();
-    if (PP.state === 'menu') return;
-    // HUD
-    const tot = card.reduce((a, b) => a + b, 0) + (sunk ? 0 : strokes), parSoFar = HOLES.slice(0, holeIdx + (sunk ? 1 : 0)).reduce((a, x) => a + x.par, 0);
-    PP.text(`Hole ${holeIdx + 1}/9 · Par ${h.par}`, 14, 22, 15, '#fff', 'left', 800);
-    PP.text(`Strokes ${strokes} · Total ${tot}${parSoFar ? ` (${tot - parSoFar >= 0 ? '+' : ''}${tot - parSoFar})` : ''}`, 14, 42, 12, 'rgba(255,255,255,.75)', 'left', 600);
-    if (bannerT > 0) { ctx.globalAlpha = Math.min(1, bannerT * 2); ctx.font = `900 ${Math.max(26, 40 * view.s)}px ${PP.FONT}`; const tw = ctx.measureText(banner).width + 40; PP.rr(W / 2 - tw / 2, Hh / 2 - 34, tw, 68, 18); ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fill(); PP.text(banner, W / 2, Hh / 2 + 2, Math.max(26, 40 * view.s), '#ffd166', 'center', 900); ctx.globalAlpha = 1; }
+    if (playing) drawHud(tNow);
+  }
+  function drawHud(tNow) {
+    var h = HOLES[G.hole];
+    var ink = isDark() ? '#f2f2f7' : '#14301f';
+    var sub = isDark() ? 'rgba(242,242,247,.75)' : 'rgba(20,48,31,.75)';
+    text('Hole ' + (G.hole + 1) + '/9 · Par ' + h.par, 14, 24, 16, ink, 'left', 800);
+    var line;
+    if (nPlayers() === 1) {
+      var tot = totalOf(0);
+      var parSoFar = HOLES.slice(0, G.hole + (G.balls[0].done ? 1 : 0)).reduce(function (a, x) { return a + x.par; }, 0);
+      line = 'Strokes ' + G.balls[0].strokes + ' · Total ' + tot +
+        (parSoFar ? ' (' + (tot - parSoFar >= 0 ? '+' : '') + (tot - parSoFar) + ')' : '');
+    } else {
+      line = BALLCOL[0].mark + ' ' + slotName(0) + ' ' + totalOf(0) + '  ·  ' +
+        BALLCOL[1].mark + ' ' + slotName(1) + ' ' + totalOf(1) +
+        '  ·  ' + slotName(G.cur) + ' to putt (stroke ' + (G.balls[G.cur].strokes + 1) + ')';
+    }
+    text(line, 14, 46, 13, sub, 'left', 700);
+    /* scorecard strip */
+    var cw = Math.min(52, (view.w - 60) / 9), x0 = (view.w - cw * 9) / 2, y0 = view.h - 42;
+    for (var i = 0; i < 9; i++) {
+      var cx = x0 + i * cw;
+      ctx.fillStyle = i === G.hole ? 'rgba(255,209,102,.9)' : (isDark() ? 'rgba(255,255,255,.14)' : 'rgba(20,48,31,.12)');
+      rr(cx + 2, y0, cw - 4, 30, 7); ctx.fill();
+      var cellInk = i === G.hole ? '#14301f' : ink;
+      text(String(i + 1), cx + cw / 2, y0 + 9, 10, cellInk, 'center', 800);
+      var s = nPlayers() === 1 ? (G.card[0][i] || '–')
+        : (G.card[0][i] || '–') + '/' + (G.card[1][i] || '–');
+      text(s, cx + cw / 2, y0 + 22, 11, cellInk, 'center', 700);
+    }
+    if (G.msgT > 0 && G.msg) {
+      ctx.globalAlpha = Math.min(1, G.msgT * 2);
+      var size = Math.max(22, Math.min(38, view.w / 22));
+      ctx.font = '900 ' + size + 'px system-ui, sans-serif';
+      var tw = ctx.measureText(G.msg).width + 44;
+      rr(view.w / 2 - tw / 2, view.h / 2 - 34, tw, 68, 18);
+      ctx.fillStyle = 'rgba(10,26,16,.62)'; ctx.fill();
+      text(G.msg, view.w / 2, view.h / 2 + 2, size, G.msgCol, 'center', 900);
+      ctx.globalAlpha = 1;
+    }
+  }
+  function dragPower(lenField) {
+    var full = Math.min(280, Math.max(150, Math.min(view.w, view.h) * 0.42));
+    return clamp(lenField * view.s / full, 0, 1);
   }
 
-  // ── INPUT ───────────────────────────────────────
-  function pointerDown(p) { if (ball.moving || sunk) return; aiming = { sx: p.x, sy: p.y, cur: null }; }
-  function pointerMove(p) { if (aiming) aiming.cur = p; }
-  function pointerUp(p) {
-    if (!aiming) return;
-    const a = aiming; aiming = null;
-    if (!a.cur) return;
-    const d = vecToField(a.sx - p.x, a.sy - p.y), len = Math.hypot(d.x, d.y);
-    if (len < 8 * 1) return;
-    shoot(d.x, d.y, clamp(len / (170 * view.s), 0.05, 1));
+  /* ---------- panels / menu ---------- */
+  var primaryFn = null, secondaryFn = null;
+  function showPanel(eyebrow, title, body, pLabel, pFn, sLabel, sFn, kind) {
+    document.getElementById('ov-title').textContent = eyebrow;
+    document.getElementById('ov-name').textContent = title;
+    document.getElementById('ov-text').textContent = body;
+    var p = document.getElementById('ov-primary'), s = document.getElementById('ov-secondary');
+    p.textContent = pLabel; s.textContent = sLabel;
+    primaryFn = pFn; secondaryFn = sFn;
+    overlayEl.classList.remove('hidden');
+    panelOpen = true; panelKind = kind || '';
   }
-  function keyDown(code) { if (code === 'Space' && !ball.moving && !sunk) { kAim.charging = true; } }
-  function keyUp(code) { if (code === 'Space' && kAim.charging) { kAim.charging = false; shoot(Math.cos(kAim.a), Math.sin(kAim.a), Math.max(0.08, kAim.p)); kAim.p = 0; } }
+  function hidePanel() {
+    overlayEl.classList.add('hidden'); panelOpen = false; panelKind = ''; paused = false;
+  }
+  document.getElementById('ov-primary').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); if (primaryFn) primaryFn(); });
+  document.getElementById('ov-secondary').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); if (secondaryFn) secondaryFn(); });
 
-  function demo(n) {
-    holeIdx = [0, 4, 8, 2][n]; card = [2, 3, 3, 2, 4, 4, 3, 2].slice(0, holeIdx); loadHole(); bannerT = 0;
-    if (n === 1) { ball.x = 230; ball.y = 300; strokes = 1; aiming = null; kAim.a = -0.3; mill = 0.6; }
-    if (n === 2) { ball.x = 380; ball.y = 330; strokes = 1; aiming = null; kAim.a = -0.55; }
-    if (n === 3) { ball.x = 520; ball.y = 200; strokes = 2; banner = 'Birdie!'; bannerT = 99; sunk = false; }
-    PP.game.update = () => {};
+  function startLocal(m, resume) {
+    leaveOnline();
+    mode = m; playing = true; paused = false;
+    store('level', level);
+    if (!resume) store('played', (store('played') || 0) + 1);
+    startEl.classList.add('hidden');
+    cornerEl.classList.remove('hidden');
+    hidePanel();
+    if (resume) {
+      newMatch(resume.firstMatch || 0);
+      G.hole = resume.hole; G.card = resume.card; G.balls = cloneBalls(resume.balls);
+      G.cur = resume.cur;
+      G.phase = 'aim'; resetKAim();
+      say('Hole ' + (G.hole + 1) + ' · Par ' + HOLES[G.hole].par, '#ffd166', 1.6);
+      announceTurn();
+    } else newMatch(0);
+    autosave();
+  }
+  function openMenu() {
+    leaveOnline();
+    playing = false; paused = false;
+    hidePanel();
+    cornerEl.classList.add('hidden');
+    startEl.classList.remove('hidden');
+    updateRecord(); syncContinue();
+  }
+  function updateRecord() {
+    var parts = [];
+    var best = store('best'), played = store('played') || 0, wins = store('wins') || 0;
+    parts.push(best ? 'Best round: ' + best + ' strokes (par ' + PAR + ')' : 'Par ' + PAR + ' for the round');
+    if (played) parts.push(played + ' rounds played');
+    if (wins) parts.push(wins + ' wins vs Computer');
+    recordEl.textContent = parts.join('  ·  ');
+  }
+  function pauseGame() {
+    if (!playing || panelOpen || (G && G.over)) return;
+    if (mode === 'online') {
+      showPanel('Paused', 'Mini Golf', 'Online matches keep going — your rival will not wait for you.',
+        'Resume', hidePanel, 'Leave game', openMenu, 'pause');
+    } else {
+      paused = true;
+      showPanel('Paused', 'Mini Golf',
+        'Hole ' + (G.hole + 1) + ' of 9 · ' +
+        (nPlayers() === 1 ? 'Total ' + totalOf(0) : slotName(0) + ' ' + totalOf(0) + ' — ' + totalOf(1) + ' ' + slotName(1)) +
+        ' · ' + slotName(G.cur) + ' to putt.',
+        'Resume', hidePanel, 'Main menu', openMenu, 'pause');
+    }
   }
 
-  function icon(c, S) {
-    c.fillStyle = '#3fae5a'; c.fillRect(0, 0, S, S);
-    for (let y = 0; y < S; y += S / 8) for (let x = 0; x < S; x += S / 8) if (Math.round((x + y) / (S / 8)) % 2) { c.fillStyle = '#48b964'; c.fillRect(x, y, S / 8, S / 8); }
-    c.fillStyle = '#123'; c.beginPath(); c.ellipse(S * 0.56, S * 0.66, S * 0.07, S * 0.045, 0, 0, 7); c.fill();
-    c.strokeStyle = '#eee'; c.lineWidth = S * 0.015; c.beginPath(); c.moveTo(S * 0.56, S * 0.66); c.lineTo(S * 0.56, S * 0.26); c.stroke();
-    c.fillStyle = '#ff5d5d'; c.beginPath(); c.moveTo(S * 0.56, S * 0.26); c.lineTo(S * 0.74, S * 0.32); c.lineTo(S * 0.56, S * 0.38); c.fill();
-    const g = c.createRadialGradient(S * 0.36, S * 0.6, 2, S * 0.38, S * 0.62, S * 0.06); g.addColorStop(0, '#fff'); g.addColorStop(1, '#d6dbe3');
-    c.fillStyle = 'rgba(0,0,0,.25)'; c.beginPath(); c.arc(S * 0.39, S * 0.64, S * 0.05, 0, 7); c.fill();
-    c.fillStyle = g; c.beginPath(); c.arc(S * 0.38, S * 0.62, S * 0.05, 0, 7); c.fill();
-  }
-
-  const realUpdate = update;
-  PP.run({
-    id: GAME_ID,
-    title: 'Mini Golf',
-    intro: 'Nine fun holes with sand, water, a windmill and bumpers.\nDrag back from anywhere and release to putt.',
-    bestText: () => { const b = store.get('best', 0); return b ? `Best round: ${b} strokes (par ${HOLES.reduce((a, h) => a + h.par, 0)})` : `Par ${HOLES.reduce((a, h) => a + h.par, 0)}`; },
-    pauseText: () => `Hole ${holeIdx + 1} · Total ${card.reduce((a, b) => a + b, 0) + strokes}`,
-    start() { PP.game.update = realUpdate; start(); },
-    update, draw, pointerDown, pointerMove, pointerUp, keyDown, keyUp, demo, icon,
+  /* ---------- input ---------- */
+  var dragId = null;
+  canvas.addEventListener('pointerdown', function (e) {
+    if (!playing || !G || panelOpen || paused) return;
+    e.preventDefault();
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+    if (G.phase === 'roll' || G.phase === 'replay') {
+      if (G.roll) G.roll.fast = true;
+      return;
+    }
+    if (G.phase !== 'aim') return;
+    if (!isMyTurn()) { say(mode === 'cpu' ? 'CPU is putting…' : 'Wait for your rival…', '#fff', 1.1); return; }
+    dragId = e.pointerId;
+    G.aim = { sx: e.clientX, sy: e.clientY, cur: null };
   });
+  canvas.addEventListener('pointermove', function (e) {
+    if (dragId !== e.pointerId || !G || !G.aim) return;
+    G.aim.cur = { x: e.clientX, y: e.clientY };
+  });
+  function pointerEnd(e, cancelled) {
+    if (dragId !== e.pointerId) return;
+    dragId = null;
+    if (!G || !G.aim) return;
+    var a = G.aim; G.aim = null;
+    if (cancelled || !a.cur) return;
+    var d = vecToField(a.sx - e.clientX, a.sy - e.clientY);
+    var len = Math.hypot(d.x, d.y);
+    if (len * view.s < 14) { say('Drag further back to putt', '#fff', 1.1); return; }
+    if (G.phase !== 'aim' || !isMyTurn()) return;
+    shootLive({ a: Math.atan2(d.y, d.x), p: Math.max(0.05, dragPower(len)), m: G.mill });
+  }
+  canvas.addEventListener('pointerup', function (e) { pointerEnd(e, false); });
+  canvas.addEventListener('pointercancel', function (e) { pointerEnd(e, true); });
+
+  var keys = {};
+  document.addEventListener('keydown', function (e) {
+    var k = e.key.toLowerCase();
+    if (e.key === 'Escape' || k === 'p') {
+      if (panelOpen && panelKind === 'pause') { hidePanel(); e.preventDefault(); return; }
+      if (playing && !panelOpen) { pauseGame(); e.preventDefault(); }
+      return;
+    }
+    if (k === 'm' && playing) { toggleSound(); return; }
+    if (!playing || !G || panelOpen || paused) return;
+    keys[e.key] = true;
+    if (e.key === ' ') {
+      e.preventDefault();
+      if ((G.phase === 'roll' || G.phase === 'replay') && G.roll) G.roll.fast = true;
+      else if (G.phase === 'aim' && isMyTurn() && !e.repeat) { G.kAim.charging = true; G.kAim.p = 0; }
+    }
+  });
+  document.addEventListener('keyup', function (e) {
+    keys[e.key] = false;
+    if (e.key === ' ' && G && G.kAim.charging) {
+      G.kAim.charging = false;
+      if (G.phase === 'aim' && isMyTurn())
+        shootLive({ a: G.kAim.a, p: Math.max(0.08, G.kAim.p), m: G.mill });
+      G.kAim.p = 0;
+    }
+  });
+
+  function segGroup(selector, attr, current, apply) {
+    document.querySelectorAll(selector).forEach(function (b) {
+      var val = +b.dataset[attr];
+      b.setAttribute('aria-pressed', String(val === current));
+      b.classList.toggle('on', val === current);
+      b.addEventListener('click', function () {
+        apply(val); sClick();
+        document.querySelectorAll(selector).forEach(function (x) {
+          var xv = +x.dataset[attr];
+          x.classList.toggle('on', xv === val);
+          x.setAttribute('aria-pressed', String(xv === val));
+        });
+        b.blur();
+      });
+    });
+  }
+  segGroup('.seg-btn.lvl', 'level', level, function (v) { level = v; store('level', v); });
+  document.getElementById('btn-solo').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); startLocal('solo'); });
+  document.getElementById('btn-cpu').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); startLocal('cpu'); });
+  document.getElementById('btn-duo').addEventListener('click', function (e) { e.currentTarget.blur(); sClick(); startLocal('duo'); });
+  continueBtn.addEventListener('click', function (e) {
+    e.currentTarget.blur(); sClick();
+    var s = store('save');
+    if (s) startLocal(s.mode, s);
+  });
+  document.getElementById('btn-online').addEventListener('click', function (e) {
+    e.currentTarget.blur(); sClick();
+    if (!window.PewPlayLobby) return;
+    window.PewPlayLobby.open({ game: GAME_ID, max: 2, title: 'Play online', gameTitle: 'Mini Golf', onReady: startOnline, onCancel: openMenu });
+  });
+  document.getElementById('btn-pause').addEventListener('click', function (e) { e.currentTarget.blur(); pauseGame(); });
+  var soundBtn = document.getElementById('btn-sound');
+  function syncSound() {
+    soundBtn.setAttribute('aria-pressed', String(!muted));
+    soundBtn.setAttribute('aria-label', muted ? 'Sound off' : 'Sound on');
+  }
+  function toggleSound() {
+    muted = !muted; store('muted', muted); syncSound();
+    if (!muted) sClick();
+  }
+  soundBtn.addEventListener('click', function (e) { e.currentTarget.blur(); toggleSound(); });
+  syncSound(); updateRecord(); syncContinue();
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      hiddenSince = performance.now();
+      if (playing && mode !== 'online' && !panelOpen && !(G && G.over)) pauseGame();
+    } else hiddenSince = 0;
+  });
+  window.addEventListener('pagehide', leaveOnline);
+
+  /* ---------- update loop ---------- */
+  function update(dt) {
+    if (!G) return;
+    G.msgT -= dt;
+    fxParts = fxParts.filter(function (f) {
+      f.t += dt; f.x += f.vx * dt; f.y += f.vy * dt; f.vy += 260 * dt;
+      return f.t < f.life;
+    });
+    var h = HOLES[G.hole];
+    if (h.mill && G.phase !== 'roll' && G.phase !== 'replay') G.mill += dt * h.mill.w;
+    if (G.balls[G.cur] && G.balls[G.cur].sunk) G.sinkAnim += dt;
+    if (G.phase === 'roll' || G.phase === 'replay') { stepRoll(dt); return; }
+    if (G.phase === 'holeEnd') {
+      G.waitT -= dt;
+      if (G.waitT <= 0 && !(mode === 'online' && room && !room.isHost)) nextHole();
+      return;
+    }
+    if (G.phase === 'aim') {
+      if (isCpuTurn()) {
+        G.cpuT -= dt;
+        if (G.cpuT <= 0) {
+          var b = G.balls[1];
+          shootLive(cpuIntent(G.hole, b.x, b.y, G.mill, level));
+        }
+        return;
+      }
+      if (isMyTurn()) {
+        var kd = ((keys.ArrowRight || keys.d || keys.D) ? 1 : 0) - ((keys.ArrowLeft || keys.a || keys.A) ? 1 : 0);
+        if (kd) G.kAim.a += kd * dt * 2;
+        if (G.kAim.charging) G.kAim.p = Math.min(1, G.kAim.p + dt * 0.9);
+      }
+    }
+  }
+  var last = performance.now();
+  function frame(now) {
+    requestAnimationFrame(frame);
+    var dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (playing && (!paused || mode === 'online') && (!panelOpen || mode === 'online')) update(dt);
+    if (mode === 'online' && room && playing) {
+      beatTimer -= dt;
+      if (beatTimer <= 0) { beatTimer = 2; try { room.setMine({ t: Date.now() }); } catch (e) {} }
+      var silent = (now - lastPeerSeen) / 1000;
+      if (silent > 30 && G && !G.over) { leftAlone('Your rival lost the connection or closed the game.'); lastPeerSeen = now; }
+      else if (silent > 9 && !panelOpen && G && !G.over && !waitingShown) {
+        waitingShown = true;
+        showPanel('Online', 'Waiting…', 'Waiting for your rival…', 'Keep waiting', hidePanel, 'Leave game', openMenu, 'waiting');
+      }
+      if (silent <= 9) waitingShown = false;
+      if (hiddenSince && now - hiddenSince > 15000) openMenu();
+    }
+    draw(now / 1000);
+  }
+
+  /* Screenshot/test hook: arrange(n) puts a live scene on screen
+     (0 solo windmill aim, 1 duo island green, 2 cpu sand hole). */
+  function arrange(n) {
+    var keepSave = store('save');
+    mode = n === 0 ? 'solo' : n === 1 ? 'duo' : 'cpu';
+    playing = true; paused = false;
+    startEl.classList.add('hidden');
+    cornerEl.classList.remove('hidden');
+    hidePanel();
+    newMatch(0);
+    if (n === 0) {
+      G.hole = 4; G.card = [[2, 3, 3, 2], []]; loadHole();
+      G.balls[0].x = 230; G.balls[0].y = 300; G.balls[0].strokes = 1;
+      G.mill = 0.6; G.kAim.a = -0.28; G.msgT = 0;
+    } else if (n === 1) {
+      G.hole = 8; G.card = [[2, 3, 4, 2, 3, 4, 3, 2], [3, 3, 3, 3, 2, 4, 4, 2]]; loadHole();
+      G.balls[0].x = 380; G.balls[0].y = 330; G.balls[0].strokes = 1;
+      G.balls[1].x = 455; G.balls[1].y = 215; G.balls[1].strokes = 1;
+      G.cur = 0; G.kAim.a = -0.35; G.msgT = 0;
+    } else {
+      G.hole = 2; G.card = [[2, 4], [3, 3]]; loadHole();
+      G.balls[0].x = 410; G.balls[0].y = 255; G.balls[0].strokes = 2;
+      G.balls[1].x = 300; G.balls[1].y = 390; G.balls[1].strokes = 1;
+      G.cur = 0; G.kAim.a = -0.5;
+      say('Birdie!', '#ffd166', 99);
+    }
+    if (keepSave) store('save', keepSave); else store('save', null);
+    syncContinue();
+    draw(performance.now() / 1000);
+  }
+  window.__minigolf = {
+    arrange: arrange,
+    state: function () {
+      return G ? {
+        mode: mode, phase: G.phase, hole: G.hole, cur: G.cur, over: G.over, winner: G.winner,
+        card: G.card.map(function (c) { return c.slice(); }),
+        balls: cloneBalls(G.balls), totals: [totalOf(0), totalOf(1)],
+        panel: panelKind, mySlot: mySlot, msg: G.msg
+      } : null;
+    },
+    shoot: function (a, p) {
+      if (!G || G.phase !== 'aim') return false;
+      shootLive({ a: a, p: p, m: G.mill });
+      return true;
+    },
+    aimAtHole: function (p) {
+      if (!G || G.phase !== 'aim') return false;
+      var h = HOLES[G.hole], b = G.balls[G.cur];
+      shootLive({ a: Math.atan2(h.hole[1] - b.y, h.hole[0] - b.x), p: p, m: G.mill });
+      return true;
+    },
+    cpuNow: function () {
+      if (!isCpuTurn()) return false;
+      var b = G.balls[1];
+      shootLive(cpuIntent(G.hole, b.x, b.y, G.mill, level));
+      return true;
+    },
+    fastForward: function () {
+      var guard = 0;
+      while (G && (G.phase === 'roll' || G.phase === 'replay') && guard++ < 4000) stepRoll(0.25);
+      if (G && G.phase === 'holeEnd' && !(mode === 'online' && room && !room.isHost)) { G.waitT = 0; update(0.01); }
+      return guard;
+    },
+    simulate: simulate,
+    cpuRound: cpuRound,
+    cpuPlan: cpuPlan,
+    setLevel: function (v) { level = v; },
+    debugSet: function (o) {
+      if (!G) return;
+      if (o.hole !== undefined) { G.hole = o.hole; loadHole(); }
+      if (o.balls) o.balls.forEach(function (b, i) {
+        if (b.x !== undefined) G.balls[i].x = b.x;
+        if (b.y !== undefined) G.balls[i].y = b.y;
+        if (b.strokes !== undefined) G.balls[i].strokes = b.strokes;
+        if (b.done !== undefined) G.balls[i].done = b.done;
+        if (b.sunk !== undefined) G.balls[i].sunk = b.sunk;
+      });
+      if (o.card) G.card = o.card;
+      if (o.cur !== undefined) G.cur = o.cur;
+      if (o.mill !== undefined) G.mill = o.mill;
+      G.phase = 'aim'; resetKAim();
+    }
+  };
+
+  resize();
+  newMatch(0);
+  playing = false;
+  G.hole = 4; loadHole();
+  G.balls[0].x = 230; G.balls[0].y = 300; G.mill = 0.6; G.msgT = 0;
+  requestAnimationFrame(frame);
 })();
