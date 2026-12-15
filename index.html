@@ -1,34 +1,108 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
+  <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#163d27">
   <title>Mini Golf</title>
+  <script src="ui/pewplay-theme.js"></script>
+  <link rel="stylesheet" href="ui/pewplay-ui.css">
   <link rel="stylesheet" href="style.css">
-  <style>:root { --bg: #1f5f3a; --accent: #ffd166; }</style>
 </head>
 <body>
-  <main id="game-container">
-    <canvas id="game" aria-label="Mini Golf game area"></canvas>
+  <!-- Original PewPlay mini golf mark: chequered green, hole, red flag, ball. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-golf" viewBox="0 0 100 100">
+        <rect width="100" height="100" rx="20" fill="#3fae5a"/>
+        <path d="M0 25h25v25H0zM50 25h25v25H50zM25 50h25v25H25zM75 50h25v25H75zM0 75h25v25H0zM50 75h25v25H50z" fill="#48b964"/>
+        <ellipse cx="60" cy="70" rx="9" ry="6" fill="#123"/>
+        <rect x="58.6" y="24" width="2.8" height="46" rx="1.4" fill="#f4f8fb"/>
+        <path d="M61 25l20 6-20 7z" fill="#ff5d5d"/>
+        <circle cx="34" cy="72" r="7" fill="#fff"/>
+        <circle cx="31.5" cy="69.5" r="1.4" fill="#d6dbe3"/>
+        <circle cx="36.5" cy="74" r="1.4" fill="#d6dbe3"/>
+      </symbol>
+    </defs>
+  </svg>
 
-    <div class="topbar">
-      <button id="pause-btn" class="icon-btn" type="button" aria-label="Pause"></button>
-      <button id="mute-btn" class="icon-btn" type="button" aria-label="Mute"></button>
+  <main id="app">
+    <canvas id="game" role="img" aria-label="Mini golf course seen from above. Drag back from anywhere and release to putt, slingshot style. Sand slows the ball, water costs a stroke, and each hole allows at most eight strokes."></canvas>
+    <p id="sr-status" class="sr-only" aria-live="polite"></p>
+
+    <div id="corner" class="hidden">
+      <button id="btn-pause" class="pp-iconbtn" type="button" aria-label="Pause">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.5"/><rect x="14" y="5" width="4" height="14" rx="1.5"/></svg>
+      </button>
+      <button id="btn-sound" class="pp-iconbtn" type="button" aria-label="Sound on" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path class="wave" d="M16 8.5a5 5 0 0 1 0 7" fill="none" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
     </div>
 
-    <!-- Menu / pausa / fine partita -->
-    <div id="overlay" class="overlay">
-      <div class="overlay-content">
-        <h1 id="overlay-title"></h1>
-        <p id="overlay-text"></p>
-        <div id="overlay-choices"></div>
-        <div id="overlay-buttons"></div>
+    <section id="start" class="pp-start" aria-labelledby="start-title">
+      <div class="pp-start-inner">
+        <header class="pp-start-head">
+          <svg class="pp-icon" viewBox="0 0 100 100" aria-hidden="true"><use href="#i-golf"/></svg>
+          <div>
+            <h1 id="start-title" class="pp-start-title">Mini Golf</h1>
+            <p class="pp-start-lead">Nine fun holes with sand, water, a spinning windmill and bumpers. Drag back and release to putt — par 25 for the round.</p>
+          </div>
+        </header>
+        <button id="btn-continue" class="pp-btn continue hidden" type="button">Continue round</button>
+        <div class="pp-modes">
+          <article class="pp-mode">
+            <svg class="pp-mode-art" preserveAspectRatio="xMidYMid meet" viewBox="0 0 160 90" aria-hidden="true"><rect width="160" height="90" fill="#3fae5a"/><path d="M0 0h40v45H0zM80 0h40v45H80zM40 45h40v45H40zM120 45h40v45h-40z" fill="#48b964"/><ellipse cx="116" cy="58" rx="10" ry="6.5" fill="#123"/><rect x="114.6" y="14" width="2.8" height="44" rx="1.4" fill="#f4f8fb"/><path d="M117 15l22 6.5L117 28z" fill="#ff5d5d"/><circle cx="42" cy="62" r="8" fill="#fff"/><path d="M52 58h44" stroke="#fff" stroke-width="3" stroke-dasharray="6 7" stroke-linecap="round"/></svg>
+            <h2 class="pp-mode-title">Solo round</h2>
+            <p class="pp-mode-text">All nine holes against par. Best round saved.</p>
+            <button id="btn-solo" class="pp-btn primary" type="button">Tee off</button>
+          </article>
+          <article class="pp-mode">
+            <svg class="pp-mode-art" preserveAspectRatio="xMidYMid meet" viewBox="0 0 160 90" aria-hidden="true"><rect width="160" height="90" fill="#2c7a45"/><path d="M0 45h80v45H0zM80 0h80v45H80z" fill="#35924f"/><ellipse cx="80" cy="50" rx="10" ry="6.5" fill="#123"/><rect x="78.6" y="8" width="2.8" height="42" rx="1.4" fill="#f4f8fb"/><path d="M81 9l20 6-20 6z" fill="#ff5d5d"/><circle cx="36" cy="66" r="8" fill="#ff6b5d"/><circle cx="36" cy="66" r="2.6" fill="#fff"/><circle cx="124" cy="66" r="8" fill="#19b3a6"/><rect x="121" y="63" width="6" height="6" rx="1.5" fill="#fff"/><rect x="8" y="8" width="38" height="16" rx="8" fill="#161622"/><text x="27" y="19.5" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10" font-weight="800" fill="#fff">CPU</text></svg>
+            <h2 class="pp-mode-title">vs Computer</h2>
+            <p class="pp-mode-text">Alternate putts, lowest total wins. Three levels.</p>
+            <div class="pp-seg" role="group" aria-label="Computer level">
+              <button class="seg-btn lvl" type="button" data-level="0">Casual</button>
+              <button class="seg-btn lvl" type="button" data-level="1">Club</button>
+              <button class="seg-btn lvl" type="button" data-level="2">Pro</button>
+            </div>
+            <button id="btn-cpu" class="pp-btn primary" type="button">Tee off</button>
+          </article>
+          <article class="pp-mode">
+            <svg class="pp-mode-art" preserveAspectRatio="xMidYMid meet" viewBox="0 0 160 90" aria-hidden="true"><rect width="160" height="90" fill="#3fae5a"/><path d="M40 0h40v45H40zM120 0h40v45h-40zM0 45h40v45H0zM80 45h40v45H80z" fill="#48b964"/><ellipse cx="80" cy="52" rx="10" ry="6.5" fill="#123"/><rect x="78.6" y="10" width="2.8" height="42" rx="1.4" fill="#f4f8fb"/><path d="M81 11l20 6-20 6z" fill="#ff5d5d"/><circle cx="34" cy="70" r="8" fill="#ff6b5d"/><circle cx="34" cy="70" r="2.6" fill="#fff"/><circle cx="126" cy="70" r="8" fill="#19b3a6"/><rect x="123" y="67" width="6" height="6" rx="1.5" fill="#fff"/><circle cx="16" cy="16" r="9" fill="#161622"/><text x="16" y="20" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11" font-weight="800" fill="#fff">1</text><rect x="135" y="7" width="18" height="18" rx="5" fill="#161622"/><text x="144" y="20" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11" font-weight="800" fill="#fff">2</text></svg>
+            <h2 class="pp-mode-title">2 players</h2>
+            <p class="pp-mode-text">Coral against teal on one device, hole by hole.</p>
+            <button id="btn-duo" class="pp-btn primary" type="button">Tee off</button>
+          </article>
+          <article class="pp-mode">
+            <svg class="pp-mode-art" preserveAspectRatio="xMidYMid meet" viewBox="0 0 160 90" aria-hidden="true"><rect width="160" height="90" fill="#163d27"/><path d="M0 45h80v45H0zM80 0h80v45H80z" fill="#1d5233"/><ellipse cx="80" cy="58" rx="10" ry="6.5" fill="#0a1a10"/><rect x="78.6" y="20" width="2.8" height="38" rx="1.4" fill="#f4f8fb"/><path d="M81 21l20 6-20 6z" fill="#ff5d5d"/><circle cx="40" cy="72" r="7" fill="#ff6b5d"/><circle cx="40" cy="72" r="2.3" fill="#fff"/><circle cx="120" cy="72" r="7" fill="#19b3a6"/><rect x="117.4" y="69.4" width="5.2" height="5.2" rx="1.3" fill="#fff"/><path d="M56 14a34 34 0 0 1 48 0M65 21a20 20 0 0 1 30 0" fill="none" stroke="#a78bfa" stroke-width="3" stroke-linecap="round"/></svg>
+            <h2 class="pp-mode-title">Online</h2>
+            <p class="pp-mode-text">Play a friend with a code, or a quick match.</p>
+            <button id="btn-online" class="pp-btn primary" type="button">Play online</button>
+          </article>
+        </div>
+        <p id="record" class="pp-start-foot"></p>
+      </div>
+    </section>
+
+    <div id="overlay" class="pp-overlay hidden">
+      <div class="pp-panel" role="dialog" aria-labelledby="ov-name">
+        <div class="pp-head">
+          <svg class="pp-icon" viewBox="0 0 100 100" aria-hidden="true"><use href="#i-golf"/></svg>
+          <div id="ov-title" class="pp-eyebrow"></div>
+          <h1 id="ov-name" class="pp-title">Mini Golf</h1>
+        </div>
+        <p id="ov-text" class="pp-text"></p>
+        <div id="actions" class="pp-actions">
+          <button id="ov-primary" class="pp-btn primary" type="button">Resume</button>
+          <button id="ov-secondary" class="pp-btn" type="button">Main menu</button>
+        </div>
       </div>
     </div>
   </main>
 
-  <!-- Percorsi SEMPRE relativi: il gioco viene pubblicato in /<nome-repo>/play/ -->
-  <script src="kit.js"></script>
+  <script src="multiplayer/firebase-config.js"></script>
+  <script src="multiplayer/pewplay-mp.js"></script>
+  <script src="multiplayer/pewplay-lobby.js"></script>
   <script src="game.js"></script>
 </body>
 </html>
