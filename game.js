@@ -587,6 +587,59 @@
     };
   }
   function broadcast(lastShot) { if (room) room.replaceState(snapshot(lastShot)); }
+  /* RTDB relay: null and empty arrays/objects are deleted, arrays may
+     arrive as numeric-keyed objects; normalize every received snapshot. */
+  function asArray(v) {
+    if (Array.isArray(v)) return v;
+    if (v && typeof v === 'object') {
+      var out = [];
+      Object.keys(v).forEach(function (k) { if (/^\d+$/.test(k)) out[+k] = v[k]; });
+      return out;
+    }
+    return [];
+  }
+  function asBalls(v) {
+    var list = asArray(v), out = [];
+    for (var i = 0; i < 2; i++) {
+      var b = list[i] || {}, cur = G && G.balls[i];
+      out.push({
+        x: isFinite(b.x) ? b.x : cur ? cur.x : 0,
+        y: isFinite(b.y) ? b.y : cur ? cur.y : 0,
+        strokes: isFinite(b.strokes) ? Math.max(0, Math.min(MAXS, b.strokes | 0)) : 0,
+        sunk: !!b.sunk, done: !!b.done
+      });
+    }
+    return out;
+  }
+  function normalizeSnapshot(snap) {
+    var cardIn = asArray(snap.card), card = [];
+    for (var s = 0; s < 2; s++) {
+      var rowIn = asArray(cardIn[s]), row = [], last = -1;
+      for (var i = 0; i < HOLES.length; i++) if (isFinite(rowIn[i])) last = i;
+      for (i = 0; i <= last; i++) row.push(isFinite(rowIn[i]) ? rowIn[i] : undefined);
+      card.push(row);
+    }
+    var lt = snap.lastShot, lastShot = null;
+    if (lt && (lt.slot === 0 || lt.slot === 1) && lt.intent &&
+        isFinite(lt.intent.a) && isFinite(lt.intent.p) && isFinite(lt.intent.m)) {
+      lastShot = {
+        slot: lt.slot, key: String(lt.key || ''),
+        intent: { a: lt.intent.a, p: lt.intent.p, m: lt.intent.m },
+        pre: asBalls(lt.pre)
+      };
+    }
+    return {
+      seq: isFinite(snap.seq) ? snap.seq : 0,
+      hole: isFinite(snap.hole) ? Math.max(0, Math.min(HOLES.length - 1, snap.hole | 0)) : 0,
+      card: card, balls: asBalls(snap.balls),
+      cur: snap.cur === 1 ? 1 : 0,
+      firstMatch: snap.firstMatch === 1 ? 1 : 0,
+      phase: snap.phase === 'holeEnd' || snap.phase === 'over' ? snap.phase : 'aim',
+      over: !!snap.over,
+      winner: snap.winner === 0 || snap.winner === 1 ? snap.winner : -1,
+      lastShot: lastShot
+    };
+  }
   function validIntent(it) {
     if (!it || !isFinite(it.a) || !isFinite(it.p) || !isFinite(it.m)) return null;
     if (it.p < 0.02 || it.p > 1) return null;
@@ -611,8 +664,10 @@
     if (!room || room.isHost || !G) return;
     if (msg.k === 'again') { againPeer = true; checkRematch(); }
   }
-  function applySnapshot(snap, force) {
-    if (!snap || snap.seq <= appliedSeq) return;
+  function applySnapshot(rawSnap, force) {
+    if (!rawSnap) return;
+    var snap = normalizeSnapshot(rawSnap);
+    if (snap.seq <= appliedSeq) return;
     if (room && room.isHost) { appliedSeq = snap.seq; return; }
     if (G && G.phase === 'replay' && !force) { pendingSnap = snap; return; }
     appliedSeq = snap.seq;
