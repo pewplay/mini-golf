@@ -1,9 +1,10 @@
 {
   "$schema": "https://raw.githubusercontent.com/pewplay/pewplay/main/schema/game.schema.json",
   "title": "Mini Golf",
-  "description": "Putt through nine fun holes with sand, water, a spinning windmill and bumpers — solo, vs computer, two players or online. Free in your browser.",
-  "about": "Mini Golf brings the fun of a crazy golf course to your screen with nine hand-built holes. Each hole has a par, from simple straight putts to winding routes that need a plan. Pull back like a slingshot, watch the aiming line and release to send the ball rolling, with realistic bounces off the wooden walls.\n\nEvery hole adds a new twist: walls to bank shots off, a sand trap that slows the ball, water hazards that cost a stroke, a spinning windmill to time, a sloped green that bends your putt, pink bumpers that kick the ball away and a final island green reached through a narrow gap. Hit a hole in one, a birdie or an eagle for a special celebration.\n\nPlay a solo round against par (25 for the course), challenge the computer at three levels (Casual, Club and Pro), share one device with a friend, or play online with a code or a quick match. In a duel the coral and teal balls share each hole and you alternate putts, with the first player swapping every hole; the lowest total wins. The big counters at the top track the totals and the hole, and the cream scorecard along the bottom fills in hole by hole. An unfinished local round can be continued later, and your best solo round is saved. The red button at the top right switches to fullscreen, and online a small ping readout sits at the bottom left.",
-  "howToPlay": "Press anywhere, drag backwards away from where you want to shoot and release: the longer the drag, the stronger the putt. Get the ball into the hole in as few strokes as possible. Landing in water costs one extra stroke and puts the ball back where it was. Each hole allows at most eight strokes. In a duel you alternate putts on the same hole and the lowest total over nine holes wins. The red button at the top right is fullscreen.",
+  "seoTitle": "Mini Golf: Free 2 Player Putting Game Online",
+  "description": "Mini Golf is a free online game with nine holes of sand, water, a windmill and bumpers. Play solo, vs computer or with 2 players.",
+  "about": "Mini Golf brings the fun of a crazy golf course to your screen with nine hand-built holes. Each hole has a par, from simple straight putts to winding routes that need a plan. Pull back like a slingshot, watch the aiming line and release to send the ball rolling, with realistic bounces off the wooden walls.\n\nEvery hole adds a new twist: walls to bank shots off, a sand trap that slows the ball, water hazards that cost a stroke, a spinning windmill to time, a sloped green that bends your putt, pink bumpers that kick the ball away and a final island green reached through a narrow gap. Hit a hole in one, a birdie or an eagle for a special celebration.\n\nPlay a solo round against par (25 for the course), challenge the computer at three levels (Casual, Club and Pro), share one device with a friend, or play online with a code or a quick match. In a duel the coral and teal balls share each hole and you alternate putts, with the first player swapping every hole; the lowest total wins. The big counters at the top track the totals and the hole, and the cream scorecard along the bottom fills in hole by hole. An unfinished local round can be continued later, and your best solo round is saved.",
+  "howToPlay": "Mini Golf is a crazy golf game where your goal is to finish nine holes in as few strokes as possible. Press anywhere, drag backwards, away from where you want to shoot, and release; a longer drag means a stronger putt. Bank shots off the wooden walls and watch for sand, windmills, slopes and bumpers. Water costs one extra stroke and returns the ball to where it was. Each hole allows at most eight strokes.\n\nIn solo play you try to beat the course par of 25. In a duel, players alternate putts on the same hole, the first player swaps each hole, and the lowest total wins. Play the computer at Casual, Club or Pro level, share a device, or play online.",
   "controls": [
     {
       "input": "Drag and release",
@@ -42,6 +43,14 @@
     "In a duel, watch where your rival's ball stops — a safe par often beats a risky birdie try."
   ],
   "faq": [
+    {
+      "question": "How do you putt in Mini Golf?",
+      "answer": "Drag away from your target like pulling a slingshot, check the aiming line and let go. On a keyboard, aim with the arrow keys or A and D, then hold and release Space."
+    },
+    {
+      "question": "How many holes are in Mini Golf?",
+      "answer": "The course has nine hand-built holes, each with its own par. Obstacles include a sand trap, water, a spinning windmill, pink bumpers and a final island green."
+    },
     {
       "question": "Is Mini Golf free to play?",
       "answer": "Yes. Mini Golf is free and runs in your browser, with no download or sign-up."
